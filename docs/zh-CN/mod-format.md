@@ -43,7 +43,8 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `<base>/Mod-disabled/<id>/.ffm-meta` | 安装元信息（导入时间、来源、文件数） |
+| `<base>/Mod-disabled/<id>/.ffm-meta` | 安装元信息（导入时间、来源、文件数；规范包另有版本名、版本号、spec_version、作者、许可、主页、警告码） |
+| `<base>/Mod-disabled/.ffm-pack/<id>/` | 规范包的包级文件：`Mod_Information.toml`（或兼容拼写）、`README.md`、`LICENSE`、`DOCS/**`，原样保存；不进载荷、不随启用搬动 |
 | `<base>/Mod-disabled/.ffm-enabled` | 当前启用模组的 id（刻意放在库里，不污染 `Mod/`） |
 | `<base>/Mod-disabled/.ffm-order` | 库内显示顺序：一行一个 id。文件里没提到的 id 按目录序排在后面，已经不存在的 id 被忽略 |
 | `<base>/Mod-disabled/.backup/<id>/<时间戳>/` | 覆盖安装前的自动备份 |
@@ -99,6 +100,63 @@ zip 支持两种布局：**扁平包**（`mod.json` 在 zip 根）和**单顶层
 ```
 
 不需要示例就在跑 `prepare_work.ps1` 之前删掉 `core/assets/Mod/`（脚本会跳过这一步）。
+
+### 1.6 规范模组包（格式 0.1.0）
+
+归档根有 `Mod_Information.toml` 或 `ModInformation.toml` 的压缩包按 Firefight 模组包规范
+0.1.0 读取（规范的字段定义、作者规则以其 `docs/spec.zh.md` 为准，这里只列管理器的行为）。
+扩展名 `.ffmod` 与 `.zip` 一视同仁；`.ffmod` 没有注册 MIME 类型，所以「打开方式」按文件名后缀匹配。
+
+**读取顺序**
+
+1. 扫条目名：`\` 当 `/`；绝对路径、含 `..` 的段、盘符（形如 `C:` 的段）、单段超过 255 字节的
+   条目 → 整包拒绝（`badname`）。
+2. 找根目录的元数据文件：`Mod_Information.toml` 优先，其次 `ModInformation.toml`；
+   都没有 → 按**旧版包**导入（见 1.4，保留多模组行为），并记 `meta_missing` 警告。
+3. 校验元数据：必需 `name`（1–64 字符）、`version_name`（`X.Y.Z`，无前导零）、`version_code`
+   （非负整数）、`game_version`、`authors`（至少一个字符串），可选 `spec_version`、`id`、
+   `update_code`、`license`、`description`、`homepage`、`docs`；不认识的字段忽略。
+4. 定载荷根：有 `Mod/` 条目取 `Mod/`（缺 `Mod/mod.txt` → `nomodtxt`）；没有 `Mod/` 时取直接
+   含 `mod.txt` 的最浅目录，同深度多于一个 → `ambiguous`，找不到 → `nomodtxt`。
+   任何位置出现 `Mod/Mod/` → `nestedmod`。
+5. 只把载荷（去掉载荷根前缀）装进 `Mod-disabled/<id>/`；包级文件（元数据、`README.md`、
+   `LICENSE`、`DOCS/**`）原样存进 `Mod-disabled/.ffm-pack/<id>/`，其它顶层条目丢弃。
+   `<id>`：元数据 `id`（`[a-z0-9._-]{1,64}`）→ 归档文件名（去扩展名）→ `name`。存不下返回 `save`。
+6. 规范包一个归档只装一个模组；重装同 `<id>` 先备份旧载荷再整体替换，旧文件不会残留。
+
+**校验结论**（错误拒绝整包且库不变；警告照常导入、写入 `.ffm-meta` 的 `warnings`，导入后弹窗列出，
+详情页也列出）
+
+| 情形 | 结论 | 码 |
+| --- | --- | --- |
+| 不是可读的 zip | 错误 | `badzip` |
+| 条目名违反规则 | 错误 | `badname` |
+| 缺少 `mod.txt`（含 `Mod/mod.txt`） | 错误 | `nomodtxt` |
+| 元数据无法解析、必需字段缺失或类型不符 | 错误 | `badmeta` |
+| `version_name` 不是 `X.Y.Z` 或 `version_code` 为负 | 错误 | `verfmt` |
+| 嵌套 `Mod/Mod/` | 错误 | `nestedmod` |
+| 同深度两个目录含 `mod.txt` | 错误 | `ambiguous` |
+| 包级文件存不下 | 错误 | `save` |
+| 没有元数据文件 | 警告 | `meta_missing` |
+| 缺 `spec_version`（按 1 处理） | 警告 | `spec_missing` |
+| `spec_version` 高于管理器支持的 1 | 警告 | `spec_newer` |
+| 填了 `license` 但归档没有 `LICENSE` | 警告 | `nolicense` |
+| `docs` 条目指向不存在的文件（该条忽略） | 警告 | `nodoc` |
+| 可选字段值不合法或类型不符（该字段忽略） | 警告 | `badfield` |
+
+**详情页与文档**
+
+模组卡片上的「详情」进入详情页：显示 `.ffm-meta` 里的字段（标签用元数据键名：`id`、`name`、
+`version_name`、`version_code`、`spec_version`、`game_version`、`authors`、`update_code`、
+`license`、`description`、`homepage`、`type`、`source`、`installed`、`files`、`path`）、警告列表与
+`DOCS` 列表。`DOCS` 列表 = 元数据 `docs` 索引里文件存在的那几页（按索引顺序，显示 `title` 与
+`lang`）加上 `DOCS/` 下未入索引的 `.md` 页（按路径排序，标题取文件名去扩展名）。点一页直接显示
+原文（UTF-8，最多 1 MB，不渲染 Markdown）。
+
+**旧版包的兼容**
+
+没有元数据文件的归档仍按 1.4 的旧规则安装：每个直接含 `mod.txt` 的目录各一个模组（可多个），
+或整包一个模组；条目名校验（规则 1）同样适用；`.ffm-meta` 记 `meta_missing` 警告。
 
 ---
 

@@ -100,7 +100,14 @@ public class ModImportActivity extends Activity implements DialogInterface.OnCli
                             LogStore.event(ModImportActivity.this, "import " + name + " -> " + r);
                         } catch (Throwable ignored) {
                         }
-                        toast("ok".equals(r) ? "Mod imported: " + name : "Import failed");
+                        String msg = "ok".equals(r) ? "Mod imported: " + name : "Import failed";
+                        if (r != null && r.startsWith("fail:")) {
+                            String why = L10n.t(ModImportActivity.this, "mm_err_" + r.substring(5), "");
+                            if (why != null && why.length() > 0) {
+                                msg = "Import failed: " + why;
+                            }
+                        }
+                        toast(msg);
                         try {
                             if (dialog != null && dialog.isShowing()) {
                                 dialog.dismiss();

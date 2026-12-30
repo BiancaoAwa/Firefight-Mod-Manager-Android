@@ -6,8 +6,8 @@
 不改游戏逻辑，和游戏同包名同签名，共用存档、模组目录与权限。
 
 * 启动时弹提示框「是否使用模组管理器」：选「是」进管理器，选「否」或 15 秒超时直接进游戏。
-* 管理器三个页签：**模组管理**（启用 / 禁用 / 删除 / 导入）、**地图管理**（导入、启用 / 禁用、
-  缩略图）、**关于管理器**（使用帮助、管理器信息、游戏官网、仓库、作者、许可证）。
+* 管理器三个页签：**模组管理**（启用 / 禁用 / 详情 / 删除 / 导入）、**地图管理**（导入、
+  启用 / 禁用、缩略图）、**关于管理器**（使用帮助、管理器信息、游戏官网、仓库、作者、许可证）。
 * 界面自绘浅色 / 深色配色，跟随系统日夜模式。
 * 模组与地图都不再有数量上限，列表是一条连续的滚动列表：顶部搜索框按名称 / 代码 / 编号过滤，
   「跳转」按钮滚动到指定行，每一行都有排序编号（地图另有游戏内加载编号），带上下移动按钮与
@@ -16,6 +16,11 @@
   「返回管理器」/「退出游戏」。
 * 界面语言 28 种，可随时在标题栏切换，游戏本体不受影响。
 * 管理器以额外的 `classes4.dex` 追加进 APK，原有的 dex 与体积巨大的 `.so` 条目不重写。
+* 带 `Mod_Information.toml` 的模组包（Firefight 模组包格式 0.1.0，`.ffmod` 或 `.zip`）导入时
+  按规范校验：错误直接拒绝并给出原因，警告照常导入并在模组详情页列出。只有载荷进游戏的模组
+  目录；元数据、`README.md`、`LICENSE` 与 `DOCS/` 留在库里（`Mod-disabled/.ffm-pack/<id>/`），
+  文档可在详情页直接阅读。没有元数据的老归档保持原有行为（每个直接含 `mod.txt` 的目录各装一个，
+  或者整包作为一个）。字段表见 [docs/mod-format.md](docs/zh-CN/mod-format.md)。
 
 ## 快速开始
 
@@ -24,7 +29,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\你的交战.apk"   # 反编译 + 打补丁
 pwsh -File core/tools/build.ps1                                        # 编译 + 注入 + 签名
 pwsh -File core/tools/verify_apk.ps1                                   # 静态验证
-adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.3.apk
+adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk
 ```
 
 （示例里的 `pwsh` 指 PowerShell 7；只有 Windows PowerShell 5.1 时把 `pwsh` 换成 `powershell`，两者都能跑。）
@@ -55,6 +60,7 @@ docs/                 # 文档
 | [docs/deploy-mt-mcp.md](docs/zh-CN/deploy-mt-mcp.md) | **手机端部署**：用 MT 管理器的 MCP 注入编译好的 dex、改清单、签名，不依赖 PC 工具链 |
 | [docs/build.md](docs/zh-CN/build.md) | 构建脚本参数、工具链解析顺序、脚本自身怎么验证 |
 | [docs/architecture.md](docs/zh-CN/architecture.md) | 管理器代码结构：每个类负责什么、界面怎么搭、数据存在哪 |
+| [docs/flow.md](docs/zh-CN/flow.md) | 流程图：仓库结构、构建产物从哪来去哪、待完成功能 |
 | [docs/mod-format.md](docs/zh-CN/mod-format.md) | 模组包与自定义地图的文件格式（做模组/地图时看） |
 | [docs/project-layout.md](docs/zh-CN/project-layout.md) | 目录约定与「哪些东西不该进仓库」 |
 | [docs/history.md](docs/zh-CN/history.md) | 开发过程记录：每一轮改了什么、踩了什么坑 |

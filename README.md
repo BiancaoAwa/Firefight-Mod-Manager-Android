@@ -8,9 +8,9 @@ the mod directory and permissions are shared with the game.
 
 * On launch a prompt asks "use the mod manager?": "Yes" opens the manager, "No" or the
   15-second timeout goes straight into the game.
-* The manager has three tabs: **Mods** (enable / disable / delete / import),
-  **Maps** (import, enable / disable, thumbnails) and **About** (help, manager info,
-  game site, repository, author, licence).
+* The manager has three tabs: **Mods** (enable / disable / delete / import, details page
+  with the package metadata and DOCS pages), **Maps** (import, enable / disable,
+  thumbnails) and **About** (help, manager info, game site, repository, author, licence).
 * The interface paints itself in a light or dark set of colours and follows the system
   day/night setting.
 * Both lists are one continuous scrolling list with no cap on the number of mods or maps: a
@@ -22,6 +22,13 @@ the mod directory and permissions are shared with the game.
 * 28 UI languages, switchable from the title bar at any time, without affecting the game.
 * The manager is appended as an extra `classes4.dex`, so the existing dex files and the
   huge `.so` entries are never rewritten.
+* Mod packages with a `Mod_Information.toml` (the Firefight mod package format 0.1.0,
+  `.ffmod` or `.zip`) are validated on import: errors reject the package with a reason,
+  warnings import it and are listed on the mod's details page. Only the payload goes into the
+  game's mod directory; the metadata, `README.md`, `LICENSE` and `DOCS/` stay in the library
+  (`Mod-disabled/.ffm-pack/<id>/`) and the docs are readable from the details page. Older
+  archives without metadata keep the previous behaviour (one entry per folder holding
+  `mod.txt`, or one entry for the whole archive). Field list: [docs/mod-format.md](docs/mod-format.md).
 
 ## Quick start
 
@@ -30,7 +37,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\your-firefight.apk"  # decode + patch
 pwsh -File core/tools/build.ps1                                             # compile + inject + sign
 pwsh -File core/tools/verify_apk.ps1                                        # static verification
-adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.3.apk
+adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk
 ```
 
 `pwsh` in the examples is PowerShell 7; under Windows PowerShell 5.1 use `powershell -File` instead (both work).
@@ -62,6 +69,7 @@ The worktree, build artifacts, logs and framework file are never committed, see
 | [docs/deploy-mt-mcp.md](docs/deploy-mt-mcp.md) | **On-device deployment**: inject the compiled dex with MT Manager's MCP, patch the manifest and sign, without a PC toolchain |
 | [docs/build.md](docs/build.md) | Build script arguments, toolchain resolution order, how the scripts verify themselves |
 | [docs/architecture.md](docs/architecture.md) | Manager code structure: what each class does, how the UI is built, where data lives |
+| [docs/flow.md](docs/flow.md) | Flow chart: repository layout, what the build produces and where it goes, open work |
 | [docs/mod-format.md](docs/mod-format.md) | File formats of mod packages and custom maps (read this when building mods/maps) |
 | [docs/project-layout.md](docs/project-layout.md) | Directory conventions and "what must not be committed" |
 | [docs/history.md](docs/history.md) | Development log: what changed in each round and which traps were hit |

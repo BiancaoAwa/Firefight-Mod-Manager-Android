@@ -282,6 +282,26 @@ Python 走 `tokenize` 只删 `COMMENT`，PowerShell 逐行做引号感知），�
 
 ---
 
+## 第 14 轮：读取模组包（规范 0.1.0）
+
+**需求**：拉取仓库后继续开发；选定的方向是让管理器成为《交战》模组包规范 0.1.0 的合格读取方 —— 校验元数据、按规范的接受/拒绝表处理、只安装载荷，并把元数据与 `DOCS` 留在库里展示给用户。
+
+**改法**：
+
+* `Toml.java`：最小 TOML 读取器（表、表数组、点号键、基本/字面字符串、整数、浮点、布尔、数组含多行、内联表；不支持日期时间与多行字符串）。解析失败返回 `null`。
+* `ModPack.java`（纯 Java，不引 Android）：`normEntry()` 校验条目名（`\` 视为 `/`；绝对路径、`..`、盘符、空段、超过 255 字节的段都整包拒绝）；`inspect()` 在根目录找元数据文件、校验字段、确定载荷根（有 `Mod/` 取 `Mod/`，否则取直接含 `mod.txt` 的最浅目录），返回带错误码、警告码、id、载荷前缀的 `Package`；`listDocs()` / `readDoc()` 读库里保存的 `DOCS` 页。
+* `ModImporter`：`installZip` 先整包读字节、跑 `ModPack.inspect()`，再分两条路。规范包走 `installSpec()` —— 载荷进 `Mod-disabled/<id>/`（同 id 先备份旧载荷），包级文件进 `Mod-disabled/.ffm-pack/<id>/`；`.ffm-meta` 增加 `versionCode`、`specVersion`、`authors`、`license`、`homepage`、`updateCode`、`warnings`。没有元数据的包保留旧规则（`installLegacy`，多个 `mod.txt` 目录各算一个模组），记 `meta_missing` 警告。失败时不写任何东西。`deleteSlot` 同时删库里的元数据与 `.ffm-pack` 条目；`libDir()` / `packDir()` 给出这两个目录。
+* `ModManagerActivity`：模组行三个按钮（启用/禁用、详情、删除）；详情页用元数据键名作标签显示 `.ffm-meta` 字段、警告列表和 `DOCS` 列表，文档页显示单页原文；返回键逐层退（`MOD_LIST → MOD_DETAIL → MOD_DOC`）。导入失败提示「导入失败: <原因>」，成功但有警告时导入后弹窗。
+* `ModImportActivity` / `patch_worktree.py`：失败时写明原因；工作树清单追加第二个 `<intent-filter>`，`pathPattern=".*\.ffmod"`（scheme 为 `content` 与 `file`，`.ffmod` 没有注册的 MIME 类型，所以按文件名后缀匹配）。
+* 本地化：`l10n_round7.py` 新增 16 个键（导入错误码 `mm_err_*`、警告码 `mm_warn_*`、警告标题），28 个语种全有，共 231 个键。
+* 版本：管理器报 0.1.4；其它版本号（包 `versionCode 13200`、游戏版本 13.2.0）不变。产物名 `Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk`。
+
+**结果**：68 个 class 文件，`classes4.dex` 116080 字节；`gen_l10n.py` 报 Java 引用 89 个键全部覆盖、28 个语种均 `231/231`；`PureTest` 35 项与 `ModPackTest` 163 项全过；`build.ps1` → `BUILD OK`；`verify_apk.ps1` → `RESULT: PASS`（G2..G9 全 0，`ffm_` 资源 231 条，`versionName` 仍为 13.2.0）。
+
+**仍开放**：第 7 轮译文为机器生成；`.ffm-meta` 的 `files` 字段把 `.ffm-meta` 自身也算了进去；旧版包的 id 只在单个包内唯一；`core/tools/test/` 的离线用例尚未进仓库。见 [flow.md](flow.md) 第 3 节。
+
+---
+
 ## 踩过的坑（速查）
 
 | 坑 | 教训 |

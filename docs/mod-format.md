@@ -48,7 +48,8 @@ Metadata and the index live in the library (`Mod-disabled/`), so `Mod/` stays pu
 
 | Path | Contents |
 | --- | --- |
-| `<base>/Mod-disabled/<id>/.ffm-meta` | Install metadata (import time, source, file count) |
+| `<base>/Mod-disabled/<id>/.ffm-meta` | Install metadata (import time, source, file count; a spec package also stores version name, version code, spec_version, authors, licence, homepage, warning codes) |
+| `<base>/Mod-disabled/.ffm-pack/<id>/` | Package-level files of a spec package: `Mod_Information.toml` (or the alternate spelling), `README.md`, `LICENSE`, `DOCS/**`, stored verbatim; never part of the payload and never moved on enable |
 | `<base>/Mod-disabled/.ffm-enabled` | Id of the active mod (deliberately kept in the library so `Mod/` stays clean) |
 | `<base>/Mod-disabled/.ffm-order` | Display order of the library: one id per line. Unknown ids are ignored, ids that are missing from the file keep their library order at the end |
 | `<base>/Mod-disabled/.backup/<id>/<timestamp>/` | Automatic backup taken before an overwriting install |
@@ -110,6 +111,74 @@ Both samples have the same contents:
 
 If you do not want the samples, delete `core/assets/Mod/` before running
 `prepare_work.ps1` (the script then skips that step).
+
+### 1.6 Mod packages (format 0.1.0)
+
+An archive whose root holds `Mod_Information.toml` or `ModInformation.toml` is read as a
+Firefight mod package (spec 0.1.0; the field definitions and author rules live in that
+specification's `docs/spec.md`, this section lists what the manager does with them).
+`.ffmod` and `.zip` are treated alike; `.ffmod` has no registered MIME type, so "open with"
+matches the file name suffix.
+
+**Read order**
+
+1. Scan entry names: `\` counts as `/`; an absolute path, a `..` segment, a drive letter (a
+   segment such as `C:`) or a segment longer than 255 bytes rejects the whole archive (`badname`).
+2. Look for the metadata file at the root: `Mod_Information.toml` first, then
+   `ModInformation.toml`. Neither present -> imported as a **legacy package** (see 1.4, the
+   multi-mod behaviour stays) with the `meta_missing` warning.
+3. Validate the metadata: required are `name` (1-64 characters), `version_name` (`X.Y.Z`, no
+   leading zeros), `version_code` (non-negative integer), `game_version`, `authors` (at least
+   one string); optional are `spec_version`, `id`, `update_code`, `license`, `description`,
+   `homepage`, `docs`; unknown fields are ignored.
+4. Pick the payload root: a `Mod/` entry means `Mod/` (missing `Mod/mod.txt` -> `nomodtxt`);
+   without `Mod/` the shallowest directory that directly holds `mod.txt` wins, more than one at
+   that depth -> `ambiguous`, none -> `nomodtxt`. `Mod/Mod/` anywhere -> `nestedmod`.
+5. Only the payload (with the payload-root prefix stripped) is installed into
+   `Mod-disabled/<id>/`; package files (metadata, `README.md`, `LICENSE`, `DOCS/**`) are stored
+   verbatim in `Mod-disabled/.ffm-pack/<id>/`; other top-level entries are ignored.
+   `<id>`: metadata `id` (`[a-z0-9._-]{1,64}`) -> archive file name without extension -> `name`.
+   When the files cannot be saved the install fails with `save`.
+6. A spec package installs exactly one mod. Installing over an existing `<id>` backs up the old
+   payload first and replaces it as a whole, so stale files never remain.
+
+**Verdicts** (errors reject the package and leave the library untouched; warnings import it,
+are stored in the `warnings` field of `.ffm-meta`, listed in a dialog after the import and on
+the details page)
+
+| Condition | Verdict | Code |
+| --- | --- | --- |
+| Not a readable zip | error | `badzip` |
+| Entry name breaks the rules | error | `badname` |
+| `mod.txt` missing (including `Mod/mod.txt`) | error | `nomodtxt` |
+| Metadata unparseable, required field missing or wrong type | error | `badmeta` |
+| `version_name` is not `X.Y.Z` or `version_code` is negative | error | `verfmt` |
+| Nested `Mod/Mod/` | error | `nestedmod` |
+| Two folders at the same depth hold `mod.txt` | error | `ambiguous` |
+| Package files cannot be saved | error | `save` |
+| No metadata file | warning | `meta_missing` |
+| `spec_version` missing (treated as 1) | warning | `spec_missing` |
+| `spec_version` higher than the supported 1 | warning | `spec_newer` |
+| `license` is set but the archive has no `LICENSE` | warning | `nolicense` |
+| A `docs` entry points to a missing file (entry ignored) | warning | `nodoc` |
+| An optional field is invalid or of the wrong type (field ignored) | warning | `badfield` |
+
+**Details page and docs**
+
+The "Details" button on a mod card opens the details page: the fields stored in `.ffm-meta`
+(labelled with the metadata keys: `id`, `name`, `version_name`, `version_code`, `spec_version`,
+`game_version`, `authors`, `update_code`, `license`, `description`, `homepage`, `type`,
+`source`, `installed`, `files`, `path`), the warning list and the `DOCS` list. The `DOCS` list
+holds the indexed pages whose file exists (in index order, showing `title` and `lang`) followed
+by the `.md` pages under `DOCS/` that the index does not mention (sorted by path, title taken
+from the file name without extension). Tapping a page shows its text (UTF-8, up to 1 MB,
+Markdown not rendered).
+
+**Legacy compatibility**
+
+Archives without a metadata file keep the legacy rules of 1.4: one mod per folder holding
+`mod.txt` directly (several allowed), or the whole archive as one mod; the entry-name check
+(rule 1) applies to them too, and `.ffm-meta` records the `meta_missing` warning.
 
 ---
 

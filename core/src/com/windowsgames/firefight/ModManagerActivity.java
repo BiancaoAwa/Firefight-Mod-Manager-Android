@@ -41,8 +41,8 @@ import java.util.Locale;
 
 public class ModManagerActivity extends Activity implements View.OnClickListener {
 
-    public static final String VERSION = "0.1.3";
-    public static final String BUILD = "ffm-0.1.3";
+    public static final String VERSION = "0.1.4";
+    public static final String BUILD = "ffm-0.1.4";
 
     private static final String URL_SITE = "http://www.windowsgames.co.uk/ff.html";
     private static final String URL_AUTHOR = "https://github.com/BiancaoAwa";
@@ -107,12 +107,18 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
     private static final int ID_AUTHOR_PAGE = 33;
     private static final int ID_LICENSE = 34;
     private static final int ID_LICENSE_URL = 35;
+    private static final int ID_MOD_DETAIL_BACK = 36;
+    private static final int ID_MOD_DOC_BACK = 37;
 
     private static final int ABOUT_MAIN = 0;
     private static final int ABOUT_META = 1;
     private static final int ABOUT_HELP = 2;
     private static final int ABOUT_AUTHOR = 3;
     private static final int ABOUT_LICENSE = 4;
+
+    private static final int MOD_LIST = 0;
+    private static final int MOD_DETAIL = 1;
+    private static final int MOD_DOC = 2;
 
     /** Help lines, in the order they appear on the help page. */
     private static final String[] HELP_KEYS = {
@@ -134,6 +140,12 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
     private String modQuery = "";
     private String mapQuery = "";
     private int aboutPage = ABOUT_MAIN;
+    private int modPage = MOD_LIST;
+    /** Library id of the mod shown on the detail page. */
+    private String detailId = "";
+    /** Stored docs page shown on the doc page: archive-relative path and title. */
+    private String docRel = "";
+    private String docTitle = "";
     /** Set by every change that only takes effect after the game restarts. */
     private boolean dirty = false;
     private boolean resumed = false;
@@ -186,6 +198,11 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         if (aboutPage != ABOUT_MAIN) {
             aboutPage = ABOUT_MAIN;
             showTab(TAB_ABOUT);
+            return;
+        }
+        if (tab == TAB_MODS && modPage != MOD_LIST) {
+            modPage = modPage == MOD_DOC ? MOD_DETAIL : MOD_LIST;
+            showTab(TAB_MODS);
             return;
         }
         if (tab != TAB_MODS) {
@@ -295,8 +312,10 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
             tabs[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
         if (which == TAB_MAPS) {
+            modPage = MOD_LIST;
             showMaps();
         } else if (which == TAB_ABOUT) {
+            modPage = MOD_LIST;
             showAbout();
         } else {
             showMods();
@@ -306,6 +325,10 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
     private void showMods() {
         content.removeAllViews();
         slots = ModImporter.listSlots(this);
+        if (modPage != MOD_LIST) {
+            showModDetail();
+            return;
+        }
         setStat(modStat(slots, modQuery));
 
         LinearLayout bar = Ui.row(this);
@@ -416,6 +439,12 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
                 toggleSlot(s);
             }
         });
+        Button details = Ui.button(this, t("mm_map_details"));
+        details.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openModDetail(s.id);
+            }
+        });
         Button del = Ui.button(this, t("mm_btn_delete"));
         del.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -423,6 +452,7 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
             }
         });
         main.addView(toggle, Ui.weight(1f));
+        main.addView(details, Ui.weight(1f));
         main.addView(del, Ui.weight(1f));
         box.addView(main, rowLp());
 
@@ -509,6 +539,159 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
                 }
             }
         });
+    }
+
+    private void openModDetail(String id) {
+        detailId = id == null ? "" : id;
+        modPage = MOD_DETAIL;
+        docRel = "";
+        docTitle = "";
+        showTab(TAB_MODS);
+    }
+
+    private ModImporter.Slot slotById(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (int i = 0; i < slots.size(); i++) {
+            ModImporter.Slot s = slots.get(i);
+            if (id.equals(s.id)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private void openDoc(ModPack.Doc d) {
+        if (d == null) {
+            return;
+        }
+        docRel = d.file;
+        docTitle = d.title;
+        modPage = MOD_DOC;
+        showTab(TAB_MODS);
+    }
+
+    /**
+     * Mod detail page: library metadata, recorded import warnings, and the docs stored with the
+     * package. Field labels are the metadata keys of the package format.
+     */
+    private void showModDetail() {
+        ModImporter.Slot s = slotById(detailId);
+        if (s == null) {
+            modPage = MOD_LIST;
+            showMods();
+            return;
+        }
+        File lib = ModImporter.libDir(this, s);
+        File pack = ModImporter.packDir(this, s.id);
+        if (modPage == MOD_DOC) {
+            setStat(docTitle);
+            LinearLayout card = Ui.card(this);
+            TextView body = Ui.small(this, ModPack.readDoc(pack, docRel));
+            body.setTextIsSelectable(true);
+            card.addView(body, Ui.fill());
+            content.addView(card, cardLp());
+            content.addView(Ui.spacer(this, 12));
+            content.addView(button(ID_MOD_DOC_BACK, t("mm_back")), Ui.fill());
+            return;
+        }
+        ModImporter.ModEntry e = lib == null ? new ModImporter.ModEntry() : ModImporter.readMeta(lib);
+        setStat(s.display(this));
+
+        LinearLayout head = Ui.card(this);
+        head.addView(Ui.strong(this, s.display(this)), Ui.fill());
+        head.addView(Ui.small(this, (s.enabled ? t("mm_state_enabled") : t("mm_state_disabled"))
+                + "  \u00b7  " + s.sizeText() + "  \u00b7  " + s.id), Ui.fill());
+        content.addView(head, cardLp());
+
+        addField("id", e.id.length() > 0 ? e.id : s.id);
+        if (e.name.length() > 0 && !e.name.equals(e.id)) {
+            addField("name", e.name);
+        }
+        if (e.version.length() > 0) {
+            addField("version_name", e.version);
+        }
+        if (e.versionCode >= 0) {
+            addField("version_code", String.valueOf(e.versionCode));
+        }
+        if (e.specVersion > 0) {
+            addField("spec_version", String.valueOf(e.specVersion));
+        }
+        if (e.gameVersion.length() > 0) {
+            addField("game_version", e.gameVersion);
+        }
+        if (e.authors.length() > 0) {
+            addField("authors", e.authors);
+        }
+        if (e.updateCode != 0) {
+            addField("update_code", String.valueOf(e.updateCode));
+        }
+        if (e.license.length() > 0) {
+            addField("license", e.license);
+        }
+        if (e.description.length() > 0) {
+            addField("description", e.description);
+        }
+        if (e.homepage.length() > 0) {
+            addField("homepage", e.homepage);
+        }
+        if (e.type.length() > 0) {
+            addField("type", e.type);
+        }
+        if (e.source.length() > 0) {
+            addField("source", e.source);
+        }
+        if (e.installedTime.length() > 0) {
+            addField("installed", e.installedTime);
+        }
+        if (e.files > 0) {
+            addField("files", String.valueOf(e.files));
+        }
+        addField("path", pathOf(s.dir));
+
+        List<String> warns = ModImporter.warningList(e.warnings);
+        if (!warns.isEmpty()) {
+            content.addView(Ui.subtitle(this, t("mm_warnings")), cardLp());
+            for (int i = 0; i < warns.size(); i++) {
+                String w = warns.get(i);
+                TextView line = Ui.body(this, "! " + L10n.t(this, "mm_warn_" + w, w));
+                LinearLayout.LayoutParams lp = Ui.fill();
+                lp.setMargins(0, Ui.dp(this, 4), 0, 0);
+                content.addView(line, lp);
+            }
+        }
+
+        List<ModPack.Doc> docs = ModPack.listDocs(pack);
+        if (!docs.isEmpty()) {
+            content.addView(Ui.subtitle(this, "DOCS"), cardLp());
+            for (int i = 0; i < docs.size(); i++) {
+                final ModPack.Doc d = docs.get(i);
+                LinearLayout row = Ui.card(this);
+                row.addView(Ui.strong(this, d.title), Ui.fill());
+                String sub = d.file;
+                if (d.lang != null && d.lang.length() > 0) {
+                    sub = d.lang + "  \u00b7  " + sub;
+                }
+                row.addView(Ui.small(this, sub), Ui.fill());
+                row.setClickable(true);
+                row.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        openDoc(d);
+                    }
+                });
+                content.addView(row, cardLp());
+            }
+        }
+        content.addView(Ui.spacer(this, 12));
+        content.addView(button(ID_MOD_DETAIL_BACK, t("mm_back")), Ui.fill());
+    }
+
+    private void addField(String label, String value) {
+        if (value == null || value.length() == 0) {
+            return;
+        }
+        content.addView(kv(label, value), Ui.fill());
     }
 
     private void showMaps() {
@@ -1046,6 +1229,40 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         }).start();
     }
 
+    /** Localized text for a ModPack.ERR_* code, or "" when the code is unknown. */
+    private String importErrorText(String code) {
+        if (code == null || code.length() == 0) {
+            return "";
+        }
+        String s = L10n.t(this, "mm_err_" + code, "");
+        return s == null ? "" : s;
+    }
+
+    /** Shows the warning lines recorded by the last mod import. */
+    private void showImportWarnings() {
+        List<String> warns = ModImporter.lastWarnings;
+        if (warns == null || warns.isEmpty()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < warns.size(); i++) {
+            String w = warns.get(i);
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append("! ").append(L10n.t(this, "mm_warn_" + w, w));
+        }
+        try {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(t("mm_warnings"))
+                    .setMessage(sb.toString())
+                    .setPositiveButton(t("mm_ok"), null)
+                    .show();
+        } catch (Throwable t) {
+            toast(sb.toString());
+        }
+    }
+
     private void afterImport(boolean isMap, String r) {
         String msg;
         boolean ok;
@@ -1066,6 +1283,12 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         } else {
             ok = false;
             msg = t("mm_import_fail");
+            if (r != null && r.startsWith("fail:")) {
+                String why = importErrorText(r.substring(5));
+                if (why.length() > 0) {
+                    msg = msg + ": " + why;
+                }
+            }
         }
         toast(msg);
         try {
@@ -1075,6 +1298,9 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         showTab(isMap ? TAB_MAPS : TAB_MODS);
         if (ok) {
             markDirty();
+            if (!isMap) {
+                showImportWarnings();
+            }
         }
     }
 
@@ -1094,6 +1320,7 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         int id = v == null ? 0 : v.getId();
         if (id == ID_TAB_MODS) {
             aboutPage = ABOUT_MAIN;
+            modPage = MOD_LIST;
             showTab(TAB_MODS);
         } else if (id == ID_TAB_MAPS) {
             aboutPage = ABOUT_MAIN;
@@ -1101,6 +1328,12 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         } else if (id == ID_TAB_ABOUT) {
             aboutPage = ABOUT_MAIN;
             showTab(TAB_ABOUT);
+        } else if (id == ID_MOD_DETAIL_BACK) {
+            modPage = MOD_LIST;
+            showTab(TAB_MODS);
+        } else if (id == ID_MOD_DOC_BACK) {
+            modPage = MOD_DETAIL;
+            showTab(TAB_MODS);
         } else if (id == ID_META_BACK) {
             aboutPage = ABOUT_MAIN;
             showTab(TAB_ABOUT);

@@ -355,6 +355,55 @@ load number N must move that map to position N.
 `build.ps1` -> `BUILD OK`, `verify_apk.ps1` -> `RESULT: PASS` (G2..G9 all 0, 216 `ffm_` resource
 entries, `classes4.dex` 94192 bytes, `versionName` still 13.2.0).
 
+## Round 14: reading mod packages (format 0.1.0)
+
+**Request**: continue development after pulling the repository; the direction taken is to make the
+manager a conforming reader of the Firefight mod package format 0.1.0 -- validate the metadata,
+apply the accept/reject table of the specification, install only the payload and keep the
+package metadata and `DOCS` in the library where the user can see them.
+
+**How it was done**:
+
+* `Toml.java`: a minimal TOML reader (tables, arrays of tables, dotted keys, basic and literal
+  strings, integers, floats, booleans, arrays including multi-line ones, inline tables; no dates
+  and no multi-line strings). A parse failure returns `null`.
+* `ModPack.java` (plain Java, no Android imports): `normEntry()` checks entry names (`\` counts as
+  `/`; absolute paths, `..`, drive letters, empty segments and segments over 255 bytes reject
+  the archive); `inspect()` finds the metadata file at the root, validates the fields, picks the
+  payload root (`Mod/` if present, otherwise the shallowest directory holding `mod.txt`) and
+  returns a `Package` with the error code, warning codes, the id and the payload prefix;
+  `listDocs()` / `readDoc()` read the stored `DOCS` pages.
+* `ModImporter`: `installZip` now reads the whole archive, runs `ModPack.inspect()` and takes one
+  of two paths. A spec package is installed by `installSpec()` -- payload into
+  `Mod-disabled/<id>/` (backing up an existing id first), package files into
+  `Mod-disabled/.ffm-pack/<id>/`; `.ffm-meta` gains `versionCode`, `specVersion`, `authors`,
+  `license`, `homepage`, `updateCode` and `warnings`. An archive without metadata keeps the old
+  rules (`installLegacy`, several `mod.txt` folders each become one mod) and records the
+  `meta_missing` warning. On failure nothing is written. `deleteSlot` also drops the library
+  metadata and the `.ffm-pack` entry; `libDir()` / `packDir()` expose the two directories.
+* `ModManagerActivity`: each mod row has three buttons (enable/disable, details, delete); the
+  details page shows the `.ffm-meta` fields labelled with the metadata keys, the warning list
+  and the `DOCS` list, and a document page shows the text of one page; the back key steps back
+  one level (`MOD_LIST -> MOD_DETAIL -> MOD_DOC`). A failed import shows "import failed:
+  <reason>"; an import with warnings shows a warning dialog after the import.
+* `ModImportActivity` / `patch_worktree.py`: failed imports name the cause; the worktree manifest
+  gains a second `<intent-filter>` with `pathPattern=".*\.ffmod"` (schemes `content` and `file`,
+  the filter is matched by file name because `.ffmod` has no registered MIME type).
+* Localisation: `l10n_round7.py` adds 16 keys (import error codes `mm_err_*`, warning codes
+  `mm_warn_*`, the warning heading) in all 28 languages; 231 keys in total.
+* Version: the manager reports 0.1.4; every other version number (package `versionCode 13200`,
+  game version 13.2.0) is unchanged. The artifact name is
+  `Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk`.
+
+**Result**: 68 class files, `classes4.dex` 116080 bytes, `gen_l10n.py` reports 89 keys
+referenced by Java, all covered, `231/231` for each of the 28 languages; the 35 `PureTest`
+checks and 163 `ModPackTest` checks pass; `build.ps1` -> `BUILD OK`; `verify_apk.ps1` ->
+`RESULT: PASS` (G2..G9 all 0, 231 `ffm_` resource entries, `versionName` still 13.2.0).
+
+**Still open**: the translations of round 7 are machine generated; the `files` field of
+`.ffm-meta` counts `.ffm-meta` itself; legacy ids are unique per archive only; the offline checks
+in `core/tools/test/` are not committed yet. See [flow.md](flow.md) section 3.
+
 ---
 
 ## Traps hit (quick reference)

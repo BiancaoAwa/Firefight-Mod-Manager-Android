@@ -8,6 +8,22 @@ import os
 import shutil
 import sys
 
+# Mod packages use the .ffmod extension, which has no registered MIME type on most phones:
+# match the file name instead for content and file URIs.
+FFMOD_FILTERS = (
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.VIEW"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.ffmod"'
+    ' android:scheme="content"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.VIEW"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.ffmod"'
+    ' android:scheme="file"/>\n'
+    '            </intent-filter>\n')
+
 MANAGER_ACTIVITIES = (
     '        <activity android:configChanges="keyboardHidden|orientation|screenSize"'
     ' android:exported="false" android:label="@string/app_name"'
@@ -33,6 +49,7 @@ MANAGER_ACTIVITIES = (
     '                <category android:name="android.intent.category.DEFAULT"/>\n'
     '                <data android:mimeType="application/zip"/>\n'
     '            </intent-filter>\n'
+    + FFMOD_FILTERS +
     '        </activity>\n')
 
 MYGAME = 'android:name="com.windowsgames.firefight.MyGame"'
@@ -51,6 +68,13 @@ def patch_manifest(work, dry):
         return "manifest: cannot find %s" % path
     text = read(path)
     if "com.windowsgames.firefight.ModManagerActivity" in text:
+        at = text.find("com.windowsgames.firefight.ModImportActivity")
+        if at >= 0 and ".ffmod" not in text:
+            end = text.find("</activity>", at)
+            if end > 0:
+                if not dry:
+                    write(path, text[:end] + FFMOD_FILTERS + text[end:])
+                return "manifest: inserted the .ffmod intent filters into ModImportActivity"
         return "manifest: already inserted, skipping"
     at = text.find(MYGAME)
     if at < 0:
