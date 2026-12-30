@@ -406,6 +406,65 @@ in `core/tools/test/` are not committed yet. See [flow.md](flow.md) section 3.
 
 ---
 
+## 第 15 轮：对齐正式发布的规范 v0.1.0（读取方重写）
+
+The package specification was published as release v0.1.0
+(`Firefight-Modpack-Specification`, tag `v0.1.0`). Compared with the draft the 0.1.4 reader was
+written against, the published text differs in major points, so the reader was rewritten against
+the English `docs/spec.md` (normative).
+
+* `Toml.java`: TOML v1.0 coverage — multi-line basic/literal strings with line-ending backslash,
+  quoted keys and dotted keys, `0x`/`0o`/`0b` integers with `_` separators, `inf`/`nan`,
+  offset/local date-times with range checks, duplicate-key and table-collision detection,
+  trailing-comma rejection in inline tables, array syntax checks.
+* `ModPack.java`: reads the zip central directory itself — encryption flags (`bit 0`, `0x40`),
+  compression method (store/deflate only), Unix host modes (symbolic link -> `symlink`, directory,
+  other special files -> `badname`), DOS directory attribute, optional ZIP64; entry-name rules
+  with duplicate-path detection after normalisation (`duppath`); fixed names (`Mod/`, `mod.txt`,
+  `Mod_Information.toml`, `ModInformation.toml`, `README.md`, `LICENSE`, `DOCS/`) matched ASCII
+  case-insensitively with the exact spelling preferred; payload root per section 5 (top-level
+  `Mod/` first, else the shallowest directory directly holding `mod.txt`, the archive root when
+  `mod.txt` sits there; nested `Mod/` -> `nestedmod`; more than one such directory -> `bundle`);
+  archiving-system junk ignored; UTF-8 without BOM, TOML v1.0; the section 10 table with error
+  detail (field such as `links[0].url` or entry path); warnings `meta_missing`, `spec_missing`,
+  `spec_newer`, `id_invalid`, `link_url`, `nolicense`, `nodoc`; `listDocs`/`listLinks`/`readDoc`
+  work on the stored library folder.
+* `ModImporter.java`: `installZip` inspects first, then one `installPackage` for spec and legacy
+  packages — library key = accepted `id`, else `name` + archive file name (`<name>_<archive
+  base>`, 48 characters each), legacy = archive base name; payload files (payload root stripped,
+  junk skipped, package files excluded when the archive root is the payload root) go to
+  `Mod-disabled/<key>/`, package files to `Mod-disabled/.ffm-pack/<key>/`; `.ffm-meta` gains
+  `archive`, `idAccepted`, `gameMin`/`gameMax`/`gameDev`, `specVersion` is now a string,
+  `homepage`/`updateCode` removed; `lastErrorDetail` carries the error detail.
+* `ModManagerActivity.java`: the details page shows `id` only when accepted, `name`, `archive`,
+  `version_name`, `version_code`, `spec_version`, `game_version` and `game_version.min/max/dev`,
+  `authors`, `license`, `description`, `links`, type/source/installed/files/path; a rejected
+  import appends the error detail to the toast.
+* Localisation: `l10n_round7.py` rebuilt — 23 keys (warning heading, 7 warnings, 15 errors), the
+  three obsolete keys (`mm_err_verfmt`, `mm_err_ambiguous`, `mm_warn_badfield`) removed; the ten
+  main languages translate all 23, the other 18 fall back to English for the 11 new keys; 239
+  keys in total.
+* Docs: `mod-format.md` section 1.6 rewritten to the published spec (both languages); `flow.md`
+  and `build.md` updated; the bundled samples in `core/assets/Mod/` stay as the original game's
+  `mod.json` samples and are rejected by the archive importer (`nomodtxt`).
+* Tests: `ModPackTest.java` rewritten with a hand-built zip writer (flags, method, host, external
+  attributes): 446 checks covering every row of the section 10 table, payload roots, junk,
+  bundles, TOML edges, install layout, legacy path, library docs and links; `PureTest` unchanged
+  (35 checks).
+* Not implemented: the SHOULD-notice for a running game outside `game_version` (section 6.3) and
+  the localised page resolution order of section 7.2; bundles are only rejected, not read.
+
+**Result**: 73 class files, `classes4.dex` 132568 bytes, `gen_l10n.py` 239 keys (ten languages
+`239/239`, 18 languages `228/239`), 89 keys referenced by Java all covered; `PureTest` 35 and
+`ModPackTest` 446 checks pass; `build.ps1` -> `BUILD OK`; `verify_apk.ps1` -> `RESULT: PASS`
+(239 `ffm_` resource entries, `versionName` still 13.2.0).
+
+**Still open**: machine-generated translations (the 11 new round 7 keys exist in the ten main
+languages only); the `files` field counts `.ffm-meta`; bundles and the bundle format; the game
+version range notice. See [flow.md](flow.md) section 3.
+
+---
+
 ## Traps hit (quick reference)
 
 | Trap | Lesson |

@@ -48,7 +48,7 @@ Metadata and the index live in the library (`Mod-disabled/`), so `Mod/` stays pu
 
 | Path | Contents |
 | --- | --- |
-| `<base>/Mod-disabled/<id>/.ffm-meta` | Install metadata (import time, source, file count; a spec package also stores version name, version code, spec_version, authors, licence, homepage, warning codes) |
+| `<base>/Mod-disabled/<id>/.ffm-meta` | Install metadata (import time, source, file count; a spec package also stores version_name, version_code, spec_version, game_version and its min/max/dev, authors, licence, archive file name, whether the metadata `id` was accepted, warning codes) |
 | `<base>/Mod-disabled/.ffm-pack/<id>/` | Package-level files of a spec package: `Mod_Information.toml` (or the alternate spelling), `README.md`, `LICENSE`, `DOCS/**`, stored verbatim; never part of the payload and never moved on enable |
 | `<base>/Mod-disabled/.ffm-enabled` | Id of the active mod (deliberately kept in the library so `Mod/` stays clean) |
 | `<base>/Mod-disabled/.ffm-order` | Display order of the library: one id per line. Unknown ids are ignored, ids that are missing from the file keep their library order at the end |
@@ -76,12 +76,12 @@ Two zip layouts are supported: a **flat package** (`mod.json` at the zip root) a
 **single-top-directory package** (such as `example-mod/mod.json`, where the manager strips
 that directory level).
 
-Since round 11 an archive may also hold **several mods at once**: every directory that holds a
-`mod.txt` directly (down to a nesting depth of 4) becomes one mod, and `__MACOSX/`,
-`.DS_Store`, `Thumbs.db` and `desktop.ini` are dropped while unpacking. An id that appears
-twice inside the same archive is suffixed (`id_2`, `id_3`) instead of overwriting the earlier
-one. An archive without any `mod.txt` is treated as one single mod, as before; in that case a
-single top-level `Mod/` or `mod/` directory is stripped.
+Every external archive is read with the package rules of 1.6 (the payload root is the top-level
+`Mod/` folder, the shallowest folder that directly holds `mod.txt`, or the archive root when
+`mod.txt` sits there). An archive that carries several mods (more than one folder directly holding
+`mod.txt`) is a **bundle** and is rejected with `bundle`; an archive without any `mod.txt` is
+rejected with `nomodtxt`. An archive without a metadata file is imported as a legacy package (see
+1.6); archives without `mod.txt` used to be installed as one loose mod before 0.1.4 and no longer are.
 
 An import always lands in `Mod-disabled/<id>/` first; it only moves to `Mod/` when the user
 taps "enable" in the UI, so a freshly imported mod cannot affect the game before you have
@@ -109,76 +109,128 @@ Both samples have the same contents:
 }
 ```
 
+These two are the original game's sample assets in the old `mod.json` form: they are not
+specification 0.1.0 packages (no `mod.txt`), and the manager's archive importer rejects them with
+`nomodtxt`. To try the manager's import flow, build a package as described in 1.6.
+
 If you do not want the samples, delete `core/assets/Mod/` before running
 `prepare_work.ps1` (the script then skips that step).
 
-### 1.6 Mod packages (format 0.1.0)
+### 1.6 Mod packages (specification 0.1.0)
 
-An archive whose root holds `Mod_Information.toml` or `ModInformation.toml` is read as a
-Firefight mod package (spec 0.1.0; the field definitions and author rules live in that
-specification's `docs/spec.md`, this section lists what the manager does with them).
-`.ffmod` and `.zip` are treated alike; `.ffmod` has no registered MIME type, so "open with"
-matches the file name suffix.
+The manager reads archives as Firefight mod packages following the **published specification
+v0.1.0** (`docs/spec.md` of Firefight-Modpack-Specification is normative; this section lists how
+the manager applies it). `.ffmod` and `.zip` are treated alike; `.ffmod` has no registered MIME
+type, so "open with" matches the file name suffix.
 
-**Read order**
+**Read order (specification section 9)**
 
-1. Scan entry names: `\` counts as `/`; an absolute path, a `..` segment, a drive letter (a
-   segment such as `C:`) or a segment longer than 255 bytes rejects the whole archive (`badname`).
-2. Look for the metadata file at the root: `Mod_Information.toml` first, then
-   `ModInformation.toml`. Neither present -> imported as a **legacy package** (see 1.4, the
-   multi-mod behaviour stays) with the `meta_missing` warning.
-3. Validate the metadata: required are `name` (1-64 characters), `version_name` (`X.Y.Z`, no
-   leading zeros), `version_code` (non-negative integer), `game_version`, `authors` (at least
-   one string); optional are `spec_version`, `id`, `update_code`, `license`, `description`,
-   `homepage`, `docs`; unknown fields are ignored.
-4. Pick the payload root: a `Mod/` entry means `Mod/` (missing `Mod/mod.txt` -> `nomodtxt`);
-   without `Mod/` the shallowest directory that directly holds `mod.txt` wins, more than one at
-   that depth -> `ambiguous`, none -> `nomodtxt`. `Mod/Mod/` anywhere -> `nestedmod`.
-5. Only the payload (with the payload-root prefix stripped) is installed into
-   `Mod-disabled/<id>/`; package files (metadata, `README.md`, `LICENSE`, `DOCS/**`) are stored
-   verbatim in `Mod-disabled/.ffm-pack/<id>/`; other top-level entries are ignored.
-   `<id>`: metadata `id` (`[a-z0-9._-]{1,64}`) -> archive file name without extension -> `name`.
-   When the files cannot be saved the install fails with `save`.
-6. A spec package installs exactly one mod. Installing over an existing `<id>` backs up the old
-   payload first and replaces it as a whole, so stale files never remain.
+1. Read the zip central directory. Not a readable zip -> `badzip`. An entry that is encrypted or
+   uses a compression method other than store (0) or deflate (8) -> `badmethod`. A symbolic link
+   -> `symlink`; an entry that is neither a regular file nor a directory -> `badname`.
+2. Entry names (section 4.2): `\` counts as `/`; an absolute path, a `..` segment, a drive letter,
+   an empty segment or a segment over 255 bytes rejects the archive (`badname`); two entries that
+   normalise to the same path -> `duppath`.
+3. Payload root (section 5):
+   - a top-level `Mod/` directory (fixed names match ASCII case-insensitively, the exact spelling
+     is preferred) is the payload root and `Mod/mod.txt` must be a regular file, otherwise
+     `nomodtxt`;
+   - otherwise the shallowest directory that directly contains `mod.txt` is the root; a `mod.txt`
+     at the archive root makes the archive root the payload root;
+   - no directory directly contains `mod.txt` -> `nomodtxt`; more than one -> `bundle` (rejected:
+     a package carries exactly one mod, bundles belong to a separate format);
+   - a nested `Mod/` directory inside the payload root -> `nestedmod`;
+   - archiving-system metadata does not count when locating the payload and is never copied:
+     `__MACOSX/`, files whose name starts with `._`, `.DS_Store`, `Thumbs.db`, `desktop.ini`;
+   - top-level entries outside the fixed names are ignored.
+4. Metadata file (section 6): root-level `Mod_Information.toml`, else `ModInformation.toml`
+   (ASCII case-insensitive, exact spelling preferred). Neither present -> **legacy package**,
+   imported with the warning `meta_missing` and `spec_version` `"0.1.0"`.
+5. Validate the metadata (section 10): UTF-8 without a byte order mark, TOML v1.0. An error
+   rejects the package before anything is written to the library; a warning imports it and is
+   stored in the `warnings` field of `.ffm-meta`.
 
-**Verdicts** (errors reject the package and leave the library untouched; warnings import it,
-are stored in the `warnings` field of `.ffm-meta`, listed in a dialog after the import and on
-the details page)
+**Metadata fields**
+
+| Field | Requirement | Manager behaviour |
+| --- | --- | --- |
+| `spec_version` | `X.Y.Z` string | absent -> warning `spec_missing`, treated as `0.1.0`; not a string or not `X.Y.Z` -> `badver`; greater than `0.1.0` -> warning `spec_newer` (import continues) |
+| `name` | 1-64 characters | stored |
+| `version_name` | `X.Y.Z` string | stored; not `X.Y.Z` -> `badver` |
+| `version_code` | integer >= 0 | stored (with `version_name`, recorded for later version comparison) |
+| `game_version` | table: `target` required; `min`, `max`, `dev` optional; dotted integers without leading zeros | shown on the details page; missing, malformed or `min` > `max` -> `gamever` |
+| `authors` | non-empty array of non-empty strings | stored, joined with ", " |
+| `id` | `[a-z0-9][a-z0-9._-]{0,63}` | accepted -> the library key; a string that does not match -> warning `id_invalid`, ignored; not a string -> `badfield` |
+| `license` | SPDX string | shown; present but no root `LICENSE` -> warning `nolicense` |
+| `description` | one line, at most 200 characters | shown; longer or with a line break -> `badfield` |
+| `links` | array of tables: `url` required string, `title` optional string | entry not a table, `url` missing or not a string, `title` not a string -> `linkerr`; a `url` that is not an absolute `https` URL -> warning `link_url`, the entry is ignored |
+| `docs` | array of tables: `file` required, `lang`/`title` optional strings | `file` missing, not a string, absolute, with `\` or with a `..` segment -> `docpath`; the named file is absent -> warning `nodoc`, the entry is ignored |
+
+A REQUIRED field that is missing or of the wrong type, and an OPTIONAL field of the wrong type,
+are errors (`badfield`); unknown keys are ignored. Not implemented: the SHOULD-notice when the
+running game lies outside `game_version` (the manager does not know the running game version) and
+the localised-page resolution order of section 7.2.
+
+**Verdicts** (errors reject the package and leave the library untouched; warnings import it, are
+stored in `warnings`, listed in a dialog after the import and on the details page)
 
 | Condition | Verdict | Code |
 | --- | --- | --- |
 | Not a readable zip | error | `badzip` |
-| Entry name breaks the rules | error | `badname` |
-| `mod.txt` missing (including `Mod/mod.txt`) | error | `nomodtxt` |
-| Metadata unparseable, required field missing or wrong type | error | `badmeta` |
-| `version_name` is not `X.Y.Z` or `version_code` is negative | error | `verfmt` |
-| Nested `Mod/Mod/` | error | `nestedmod` |
-| Two folders at the same depth hold `mod.txt` | error | `ambiguous` |
+| An entry is encrypted or uses a method other than store/deflate | error | `badmethod` |
+| Entry name breaks section 4.2, or an entry is neither a regular file nor a directory | error | `badname` |
+| An entry is a symbolic link | error | `symlink` |
+| Two entries normalise to the same path | error | `duppath` |
+| Top-level `Mod/` exists but `Mod/mod.txt` is absent or not a regular file | error | `nomodtxt` |
+| No directory directly contains `mod.txt` | error | `nomodtxt` |
+| Nested `Mod/` directory inside the payload root | error | `nestedmod` |
+| More than one directory directly contains `mod.txt` (bundle) | error | `bundle` |
+| Metadata not UTF-8 without BOM, or not valid TOML v1.0 | error | `badmeta` |
+| `spec_version` not `X.Y.Z`, or `version_name` not `X.Y.Z` | error | `badver` |
+| REQUIRED field missing or of the wrong type; OPTIONAL field of the wrong type | error | `badfield` |
+| `game_version` missing, malformed, or `min` > `max` | error | `gamever` |
+| `links` not an array, entry not a table, `url` missing, `title` not a string | error | `linkerr` |
+| `docs` not an array, entry not a table, `file` missing/not a string/absolute/`\`/`..` | error | `docpath` |
 | Package files cannot be saved | error | `save` |
-| No metadata file | warning | `meta_missing` |
-| `spec_version` missing (treated as 1) | warning | `spec_missing` |
-| `spec_version` higher than the supported 1 | warning | `spec_newer` |
-| `license` is set but the archive has no `LICENSE` | warning | `nolicense` |
-| A `docs` entry points to a missing file (entry ignored) | warning | `nodoc` |
-| An optional field is invalid or of the wrong type (field ignored) | warning | `badfield` |
+| Metadata file absent | warning | `meta_missing` |
+| `spec_version` absent | warning | `spec_missing` |
+| `spec_version` greater than `0.1.0` | warning | `spec_newer` |
+| `id` is a string that does not match the id pattern (ignored) | warning | `id_invalid` |
+| A link `url` is not an absolute `https` URL (entry ignored) | warning | `link_url` |
+| `license` is set but there is no `LICENSE` | warning | `nolicense` |
+| A `docs` file is absent (entry ignored) | warning | `nodoc` |
+
+A rejected import shows the localised verdict in the toast, followed by the error detail (the
+field name such as `links[0].url`, or the offending entry path).
+
+**Identity and storage**
+
+`<key>` is the library key: the metadata `id` when it was accepted; otherwise the pair of `name`
+and the archive file name (`<name>_<archive base>`, each part at most 48 characters); for a legacy
+package the archive base name. Payload files (payload root stripped) go to
+`Mod-disabled/<key>/`; package files (the metadata file, root `README.md`, `LICENSE`, everything
+under `DOCS/`) go verbatim to `Mod-disabled/.ffm-pack/<key>/`. Nothing else from the archive is
+copied, and when the archive root is the payload root the package files stay out of the payload.
+Installing over an existing key backs up the old payload first and replaces the payload and the
+package files as a whole, so stale files never remain.
 
 **Details page and docs**
 
-The "Details" button on a mod card opens the details page: the fields stored in `.ffm-meta`
-(labelled with the metadata keys: `id`, `name`, `version_name`, `version_code`, `spec_version`,
-`game_version`, `authors`, `update_code`, `license`, `description`, `homepage`, `type`,
-`source`, `installed`, `files`, `path`), the warning list and the `DOCS` list. The `DOCS` list
-holds the indexed pages whose file exists (in index order, showing `title` and `lang`) followed
-by the `.md` pages under `DOCS/` that the index does not mention (sorted by path, title taken
-from the file name without extension). Tapping a page shows its text (UTF-8, up to 1 MB,
-Markdown not rendered).
+The details page shows `id` (only when the metadata id was accepted), `name`, `archive`,
+`version_name`, `version_code`, `spec_version`, `game_version` (and `game_version.min/max/dev`),
+`authors`, `license`, `description`, `links`, `type`, `source`, `installed`, `files`, `path`, then
+the recorded warnings and the `DOCS` list. Links come from the stored metadata file (absolute
+`https` only). The `DOCS` list holds the indexed pages whose file exists (index order; `title`
+defaults to the file stem of section 7.1) followed by the `.md` pages under `DOCS/` that the index
+does not mention (sorted by path; title is the stem, language tag from the `_<lang>` suffix).
+Tapping a page shows its text (UTF-8, up to 1 MB, Markdown not rendered).
 
-**Legacy compatibility**
+**Legacy packages**
 
-Archives without a metadata file keep the legacy rules of 1.4: one mod per folder holding
-`mod.txt` directly (several allowed), or the whole archive as one mod; the entry-name check
-(rule 1) applies to them too, and `.ffm-meta` records the `meta_missing` warning.
+An archive without a metadata file is located by the same payload-root rules; it is imported with
+the `meta_missing` warning, key = archive base name, name = `<name>` from `mod.txt` (else the
+archive base name), `spec_version` `"0.1.0"`, and no package files. Several `mod.txt` folders ->
+`bundle`; none -> `nomodtxt`.
 
 ---
 

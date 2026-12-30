@@ -605,9 +605,14 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
                 + "  \u00b7  " + s.sizeText() + "  \u00b7  " + s.id), Ui.fill());
         content.addView(head, cardLp());
 
-        addField("id", e.id.length() > 0 ? e.id : s.id);
-        if (e.name.length() > 0 && !e.name.equals(e.id)) {
+        if (e.idAccepted) {
+            addField("id", e.id);
+        }
+        if (e.name.length() > 0) {
             addField("name", e.name);
+        }
+        if (e.archive.length() > 0) {
+            addField("archive", e.archive);
         }
         if (e.version.length() > 0) {
             addField("version_name", e.version);
@@ -615,17 +620,23 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         if (e.versionCode >= 0) {
             addField("version_code", String.valueOf(e.versionCode));
         }
-        if (e.specVersion > 0) {
-            addField("spec_version", String.valueOf(e.specVersion));
+        if (e.specVersion.length() > 0) {
+            addField("spec_version", e.specVersion);
         }
         if (e.gameVersion.length() > 0) {
             addField("game_version", e.gameVersion);
         }
+        if (e.gameMin.length() > 0) {
+            addField("game_version.min", e.gameMin);
+        }
+        if (e.gameMax.length() > 0) {
+            addField("game_version.max", e.gameMax);
+        }
+        if (e.gameDev.length() > 0) {
+            addField("game_version.dev", e.gameDev);
+        }
         if (e.authors.length() > 0) {
             addField("authors", e.authors);
-        }
-        if (e.updateCode != 0) {
-            addField("update_code", String.valueOf(e.updateCode));
         }
         if (e.license.length() > 0) {
             addField("license", e.license);
@@ -633,8 +644,10 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         if (e.description.length() > 0) {
             addField("description", e.description);
         }
-        if (e.homepage.length() > 0) {
-            addField("homepage", e.homepage);
+        List<ModPack.Link> links = ModPack.listLinks(pack);
+        for (int i = 0; i < links.size(); i++) {
+            ModPack.Link l = links.get(i);
+            addField("links", l.title.length() > 0 ? (l.title + "  " + l.url) : l.url);
         }
         if (e.type.length() > 0) {
             addField("type", e.type);
@@ -1287,6 +1300,10 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
                 String why = importErrorText(r.substring(5));
                 if (why.length() > 0) {
                     msg = msg + ": " + why;
+                }
+                String detail = ModImporter.lastErrorDetail;
+                if (detail != null && detail.length() > 0) {
+                    msg = msg + "  [" + detail + "]";
                 }
             }
         }

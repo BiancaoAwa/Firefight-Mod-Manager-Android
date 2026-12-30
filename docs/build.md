@@ -107,11 +107,12 @@ The `verify_apk.ps1` gates:
 
 Adding a language: add that language's dict to `l10n_round7.py` (or to the round that introduces
 the keys); missing keys fall back to English automatically (the build log prints coverage hints
-such as `values-<locale> 43/231 keys`).
+such as `values-<locale> 43/239 keys`).
 
-> Current state: all 28 languages cover all 231 keys (`gen_l10n.py` prints `231/231` for each of
-> them; Java references 89 keys). The translations of the later rounds were produced automatically
-> and have not been proof-read by native speakers.
+> Current state: 239 keys. The ten main languages cover all 239 (`gen_l10n.py` prints `239/239`);
+> the other 18 cover 228 and fall back to English for the 11 round 7 keys they do not translate.
+> Java references 89 keys. The translations of the later rounds were produced automatically and have
+> not been proof-read by native speakers.
 
 ## 6. Common problems
 

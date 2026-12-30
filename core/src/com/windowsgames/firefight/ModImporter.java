@@ -32,10 +32,10 @@ import java.util.zip.ZipInputStream;
  *   Mod-disabled/.backup/<id>/<timestamp>/
  *   Mod-disabled/installed.json
  *
- * Archives carrying Mod_Information.toml (or ModInformation.toml) are read as mod packages
- * (see ModPack and the format spec): one payload, validated metadata, docs kept in the library.
- * Other archives keep the legacy behaviour: every folder that directly contains mod.txt becomes
- * one library entry (see findModRoots); archives without any mod.txt are installed as one entry.
+ * Archives are read as mod packages per the package specification (see ModPack): one payload
+ * root, validated metadata, package files kept in the library folder. An archive without a
+ * metadata file is a legacy package: it is accepted with the warning meta_missing, and its
+ * identity is the archive file name. Multiple mods in one archive (bundles) are rejected.
  *
  * Not implemented: rollback to a backup, duplicate detection between mods, dependency checks.
  */
@@ -61,12 +61,17 @@ public final class ModImporter {
         public boolean installed = false;
         /** version_code of a spec package; -1 when the mod has no package metadata. */
         public int versionCode = -1;
-        /** spec_version of a spec package; 0 when the mod has no package metadata. */
-        public int specVersion = 0;
+        /** spec_version of a spec package, e.g. "0.1.0"; "" when the mod is a legacy package. */
+        public String specVersion = "";
+        public String gameMin = "";
+        public String gameMax = "";
+        public String gameDev = "";
+        /** File name of the archive the mod was installed from. */
+        public String archive = "";
+        /** True when the metadata id was accepted as the library key. */
+        public boolean idAccepted = false;
         public String authors = "";
         public String license = "";
-        public String homepage = "";
-        public int updateCode = 0;
         /** Warning codes of the last import, comma separated (see ModPack.WARN_*). */
         public String warnings = "";
 
@@ -239,9 +244,19 @@ public final class ModImporter {
                     } else if ("versionCode".equals(k)) {
                         e.versionCode = intOf(v, -1);
                     } else if ("specVersion".equals(k)) {
-                        e.specVersion = intOf(v, 0);
+                        e.specVersion = v;
                     } else if ("gameVersion".equals(k)) {
                         e.gameVersion = v;
+                    } else if ("gameMin".equals(k)) {
+                        e.gameMin = v;
+                    } else if ("gameMax".equals(k)) {
+                        e.gameMax = v;
+                    } else if ("gameDev".equals(k)) {
+                        e.gameDev = v;
+                    } else if ("archive".equals(k)) {
+                        e.archive = v;
+                    } else if ("idAccepted".equals(k)) {
+                        e.idAccepted = "1".equals(v);
                     } else if ("type".equals(k)) {
                         e.type = v;
                     } else if ("description".equals(k)) {
@@ -250,10 +265,6 @@ public final class ModImporter {
                         e.authors = v;
                     } else if ("license".equals(k)) {
                         e.license = v;
-                    } else if ("homepage".equals(k)) {
-                        e.homepage = v;
-                    } else if ("updateCode".equals(k)) {
-                        e.updateCode = intOf(v, 0);
                     } else if ("warnings".equals(k)) {
                         e.warnings = v;
                     } else if ("source".equals(k)) {
@@ -330,14 +341,17 @@ public final class ModImporter {
             sb.append("name=").append(oneLine(e.name)).append('\n');
             sb.append("version=").append(oneLine(e.version)).append('\n');
             sb.append("versionCode=").append(e.versionCode).append('\n');
-            sb.append("specVersion=").append(e.specVersion).append('\n');
+            sb.append("specVersion=").append(oneLine(e.specVersion)).append('\n');
             sb.append("gameVersion=").append(oneLine(e.gameVersion)).append('\n');
+            sb.append("gameMin=").append(oneLine(e.gameMin)).append('\n');
+            sb.append("gameMax=").append(oneLine(e.gameMax)).append('\n');
+            sb.append("gameDev=").append(oneLine(e.gameDev)).append('\n');
+            sb.append("archive=").append(oneLine(e.archive)).append('\n');
+            sb.append("idAccepted=").append(e.idAccepted ? "1" : "0").append('\n');
             sb.append("type=").append(oneLine(e.type)).append('\n');
             sb.append("description=").append(oneLine(e.description)).append('\n');
             sb.append("authors=").append(oneLine(e.authors)).append('\n');
             sb.append("license=").append(oneLine(e.license)).append('\n');
-            sb.append("homepage=").append(oneLine(e.homepage)).append('\n');
-            sb.append("updateCode=").append(e.updateCode).append('\n');
             sb.append("warnings=").append(oneLine(e.warnings)).append('\n');
             sb.append("source=").append(oneLine(e.source)).append('\n');
             sb.append("time=").append(oneLine(e.installedTime)).append('\n');
@@ -901,17 +915,21 @@ public final class ModImporter {
     /** Warning codes recorded by the most recent installZip call (see ModPack.WARN_*). */
     public static final List<String> lastWarnings = new ArrayList<String>();
 
+    /** Detail of the last rejected package (field, entry or archive path), or "". */
+    public static String lastErrorDetail = "";
+
     /**
-     * Installs one archive. Archives carrying Mod_Information.toml (or ModInformation.toml) are
-     * read as mod packages: one payload, validated metadata, package files kept in the library.
-     * Other archives keep the legacy behaviour: every folder holding mod.txt directly becomes a
-     * library entry; an archive without mod.txt becomes a single entry.
-     * Returns "ok" or "fail" / "fail:<code>" (code is one of ModPack.ERR_*).
+     * Installs one archive as a mod package (spec 0.1.0, section 9): the archive is inspected
+     * first; a rule violation rejects the whole archive and leaves the library untouched.
+     * An archive without Mod_Information.toml is a legacy package, imported with the warning
+     * meta_missing under its archive file name as identity.
+     * Returns "ok" or "fail:<code>" (code is one of ModPack.ERR_*).
      */
     public static String installZip(InputStream in, File modRoot, String suggestedName) {
         lastInstalledIds.clear();
         lastInstalledId = "";
         lastWarnings.clear();
+        lastErrorDetail = "";
         if (modRoot == null) {
             return "fail:" + ModPack.ERR_SAVE;
         }
@@ -925,14 +943,22 @@ public final class ModImporter {
             return "fail:" + ModPack.ERR_BADZIP;
         }
         ModPack.Package pk = ModPack.inspect(all);
+        lastWarnings.addAll(pk.warnings);
         if (pk.error.length() > 0) {
+            lastErrorDetail = pk.detail;
             return "fail:" + pk.error;
         }
-        lastWarnings.addAll(pk.warnings);
-        if (pk.spec) {
-            return installSpec(all, pk, modRoot, suggestedName);
+        return installPackage(all, pk, modRoot, suggestedName);
+    }
+
+    /** File name part of a source name: no folders, kept with its extension for display. */
+    private static String archiveFileName(String suggestedName) {
+        String base = suggestedName == null ? "" : suggestedName.trim();
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+        if (slash >= 0) {
+            base = base.substring(slash + 1);
         }
-        return installLegacy(all, modRoot, suggestedName);
+        return safeName(base);
     }
 
     private static String baseName(String suggestedName) {
@@ -994,16 +1020,29 @@ public final class ModImporter {
         return new File(root, s.id);
     }
 
+    /**
+     * Writes the payload to payloadTmp (relative names, root files directly inside it) and the
+     * package files to packTmp (archive-relative names, same layout as in the archive).
+     * Junk entries and files outside the payload root are skipped. Returns true only when the
+     * payload root holds mod.txt.
+     */
     private static boolean extractSpec(byte[] all, ModPack.Package pk, File payloadTmp, File packTmp) {
         String root = pk.payloadRoot == null ? "" : pk.payloadRoot;
         List<String> keep = pk.keep;
+        List<String> junk = new ArrayList<String>();
+        for (int i = 0; i < pk.entries.size(); i++) {
+            ModPack.Entry en = pk.entries.get(i);
+            if (en.junk && !en.dir) {
+                junk.add(en.name);
+            }
+        }
         try {
             ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(all));
             try {
                 ZipEntry ze;
                 while ((ze = zin.getNextEntry()) != null) {
                     String norm = ModPack.normEntry(ze.getName());
-                    if (norm == null || ze.isDirectory() || norm.endsWith("/")) {
+                    if (norm == null || ze.isDirectory() || norm.endsWith("/") || junk.contains(norm)) {
                         zin.closeEntry();
                         continue;
                     }
@@ -1036,14 +1075,24 @@ public final class ModImporter {
             } finally {
                 zin.close();
             }
-            return new File(payloadTmp, "mod.txt").isFile() || payloadHasFiles(payloadTmp);
+            return pk.modTxt.length() > 0 && hasModTxt(payloadTmp);
         } catch (Throwable t) {
             return false;
         }
     }
 
-    private static boolean payloadHasFiles(File dir) {
-        return countFiles(dir) > 0;
+    /** True when dir directly holds a mod.txt (ASCII case-insensitive). */
+    private static boolean hasModTxt(File dir) {
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids == null) {
+            return false;
+        }
+        for (int i = 0; i < kids.length; i++) {
+            if (kids[i].isFile() && "mod.txt".equalsIgnoreCase(kids[i].getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean moveDir(File src, File dst) {
@@ -1065,7 +1114,44 @@ public final class ModImporter {
         }
     }
 
-    private static String installSpec(byte[] all, ModPack.Package pk, File modRoot, String suggestedName) {
+    /** Identity of a package when the metadata id is absent or not accepted: name + archive file name. */
+    private static String pairKey(String name, String archiveBase) {
+        String n = safeName(name);
+        if (n.length() > 48) {
+            n = n.substring(0, 48);
+        }
+        String b = safeName(archiveBase);
+        if (b.length() > 48) {
+            b = b.substring(0, 48);
+        }
+        String key = n;
+        if (b.length() > 0) {
+            key = key.length() > 0 ? n + "_" + b : b;
+        }
+        return key;
+    }
+
+    /** Fields of a legacy mod.json that are useful for display only (never the identity). */
+    private static void fillLegacyDisplay(ModEntry e, File dst) {
+        File j = new File(dst, "mod.json");
+        if (!j.isFile()) {
+            return;
+        }
+        try {
+            String text = readText(new FileInputStream(j));
+            String d = jsonGet(text, "description");
+            if (d.length() > 0) {
+                e.description = d;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Installs an inspected package (spec or legacy). The payload goes to <modRoot>/<key>/,
+     * the package files (metadata, README.md, LICENSE, DOCS) to <packRoot>/<key>/.
+     */
+    private static String installPackage(byte[] all, ModPack.Package pk, File modRoot, String suggestedName) {
         File tmp = new File(modRoot, ".tmp_" + System.currentTimeMillis());
         try {
             File payloadTmp = new File(tmp, "payload");
@@ -1078,124 +1164,78 @@ public final class ModImporter {
                 deleteTree(tmp);
                 return "fail:" + ModPack.ERR_SAVE;
             }
-            String id = pk.id;
-            if (id.length() == 0) {
-                id = baseName(suggestedName);
+            String base = baseName(suggestedName);
+            String archive = archiveFileName(suggestedName);
+            String key = "";
+            if (pk.idAccepted) {
+                key = pk.id;
+            } else if (pk.spec) {
+                key = pairKey(pk.name, base);
+            } else {
+                key = base;
             }
-            if (id.length() == 0) {
-                id = safeName(pk.name);
+            if (key.length() == 0) {
+                key = "mod";
             }
-            if (id.length() == 0) {
-                id = "mod";
+            if (key.length() > 100) {
+                key = key.substring(0, 100);
             }
             File packRootDir = packRoot(modRoot);
             if (packRootDir == null) {
                 deleteTree(tmp);
                 return "fail:" + ModPack.ERR_SAVE;
             }
-            if (!moveDir(packTmp, new File(packRootDir, id))) {
-                deleteTree(tmp);
-                return "fail:" + ModPack.ERR_SAVE;
+            File packDst = new File(packRootDir, key);
+            if (pk.keep.size() > 0) {
+                if (!moveDir(packTmp, packDst)) {
+                    deleteTree(tmp);
+                    return "fail:" + ModPack.ERR_SAVE;
+                }
+            } else {
+                deleteTree(packDst);
             }
-            backup(modRoot, id);
-            if (!moveDir(payloadTmp, new File(modRoot, id))) {
+            backup(modRoot, key);
+            if (!moveDir(payloadTmp, new File(modRoot, key))) {
                 deleteTree(tmp);
                 return "fail:" + ModPack.ERR_SAVE;
             }
             deleteTree(tmp);
-            File dst = new File(modRoot, id);
+            File dst = new File(modRoot, key);
             ModEntry e = new ModEntry();
-            e.id = id;
+            e.id = key;
+            e.archive = archive;
+            e.idAccepted = pk.idAccepted;
             String nm = readName(dst);
-            e.name = nm.length() > 0 ? nm : pk.name;
-            e.version = pk.versionName;
-            e.versionCode = pk.versionCode;
+            if (nm.length() == 0) {
+                nm = pk.spec ? pk.name : base;
+            }
+            if (nm.length() == 0) {
+                nm = key;
+            }
+            e.name = nm;
+            e.version = pk.spec ? pk.versionName : "";
+            e.versionCode = pk.spec ? pk.versionCode : -1;
             e.specVersion = pk.specVersion;
-            e.gameVersion = pk.gameVersion;
+            e.gameVersion = pk.spec ? pk.gvTarget : "";
+            e.gameMin = pk.gvMin;
+            e.gameMax = pk.gvMax;
+            e.gameDev = pk.gvDev;
             e.authors = join(pk.authors, ", ");
             e.license = pk.license;
-            e.homepage = pk.homepage;
-            e.updateCode = pk.updateCode;
             e.description = pk.description;
-            e.type = "modpack";
+            e.type = pk.spec ? "modpack" : "legacy";
+            if (!pk.spec) {
+                fillLegacyDisplay(e, dst);
+            }
             e.warnings = join(pk.warnings, ",");
             finishInstall(e, dst, modRoot, "file:" + suggestedName);
-            lastInstalledIds.add(id);
-            lastInstalledId = id;
+            lastInstalledIds.add(key);
+            lastInstalledId = key;
             writeIndex(modRoot);
             return "ok";
         } catch (Throwable t) {
             deleteTree(tmp);
             return "fail:" + ModPack.ERR_SAVE;
-        }
-    }
-
-    private static String installLegacy(byte[] all, File modRoot, String suggestedName) {
-        File tmp = new File(modRoot, ".tmp_" + System.currentTimeMillis());
-        try {
-            if (!tmp.mkdirs() && !tmp.isDirectory()) {
-                return "fail:" + ModPack.ERR_SAVE;
-            }
-            if (extractZip(new ByteArrayInputStream(all), tmp, true) <= 0) {
-                deleteTree(tmp);
-                return "fail:" + ModPack.ERR_BADZIP;
-            }
-            List<File> roots = findModRoots(tmp);
-            if (roots.isEmpty()) {
-                roots.add(tmp);
-            }
-            String base = baseName(suggestedName);
-            if (base.length() == 0) {
-                base = "mod";
-            }
-            List<String> used = new ArrayList<String>();
-            for (int i = 0; i < roots.size(); i++) {
-                File rd = roots.get(i);
-                if (!hasData(rd)) {
-                    continue;
-                }
-                ModEntry e = readModJson(rd);
-                if (e.id == null || e.id.length() == 0) {
-                    e.id = base;
-                }
-                e.id = safeName(e.id);
-                if (e.id.length() == 0) {
-                    e.id = base;
-                }
-                if (e.name == null || e.name.length() == 0) {
-                    e.name = e.id;
-                }
-                e.warnings = ModPack.WARN_META_MISSING;
-                e.id = uniqueId(modRoot, e.id, used);
-                used.add(e.id);
-                backup(modRoot, e.id);
-                File dst = new File(modRoot, e.id);
-                if (dst.exists() && !deleteTree(dst)) {
-                    continue;
-                }
-                if (!dst.mkdirs() && !dst.isDirectory()) {
-                    continue;
-                }
-                if (!moveData(rd, dst)) {
-                    deleteTree(dst);
-                    continue;
-                }
-                if (rd.equals(tmp)) {
-                    deleteTree(tmp);
-                }
-                finishInstall(e, dst, modRoot, "file:" + suggestedName);
-                lastInstalledIds.add(e.id);
-            }
-            deleteTree(tmp);
-            if (lastInstalledIds.isEmpty()) {
-                return "fail";
-            }
-            lastInstalledId = lastInstalledIds.get(0);
-            writeIndex(modRoot);
-            return "ok";
-        } catch (Throwable t) {
-            deleteTree(tmp);
-            return "fail";
         }
     }
 

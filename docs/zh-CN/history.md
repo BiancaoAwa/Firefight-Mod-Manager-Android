@@ -302,6 +302,25 @@ Python 走 `tokenize` 只删 `COMMENT`，PowerShell 逐行做引号感知），�
 
 ---
 
+## 第 15 轮：对齐正式发布的规范 v0.1.0（读取方重写）
+
+模组包规范已以 v0.1.0 正式发布（`Firefight-Modpack-Specification` 的 tag `v0.1.0`）。和 0.1.4 读取方当初依据的草稿相比，正式版在多个要点上不同，本轮按英文 `docs/spec.md`（规范正文）重写了读取方。
+
+* `Toml.java`：补全 TOML v1.0 —— 多行基本/字面字符串（含行尾反斜杠续行）、带引号的键与点分键、`0x`/`0o`/`0b` 整数与 `_` 分隔、`inf`/`nan`、带范围校验的日期时间、重复键与键表冲突检测、行内表尾逗号拒绝、数组语法检查。
+* `ModPack.java`：自己解析 zip 中央目录 —— 加密标志（`bit 0`、`0x40`）、压缩方式（只收 store/deflate）、Unix 宿主权限位（符号链接 → `symlink`，目录，其它特殊文件 → `badname`）、DOS 目录属性、可选 ZIP64；条目名规则与规范化后重路径检测（`duppath`）；固定名（`Mod/`、`mod.txt`、`Mod_Information.toml`、`ModInformation.toml`、`README.md`、`LICENSE`、`DOCS/`）按 ASCII 大小写不敏感匹配、拼写一致者优先；第 5 节载荷根（顶层 `Mod/` 优先，否则直接含 `mod.txt` 的最浅目录，`mod.txt` 在根时取归档根；嵌套 `Mod/` → `nestedmod`；多于一个这样的目录 → `bundle`）；忽略归档系统垃圾条目；无 BOM 的 UTF-8、TOML v1.0；第 10 节整张判定表，错误带细节（字段如 `links[0].url` 或条目路径）；警告 `meta_missing`、`spec_missing`、`spec_newer`、`id_invalid`、`link_url`、`nolicense`、`nodoc`；`listDocs`/`listLinks`/`readDoc` 直接读库里的包目录。
+* `ModImporter.java`：`installZip` 先检查，再由统一的 `installPackage` 处理规范包与旧版包 —— 库键 = 被接受的 `id`，否则 `name` + 归档文件名（`<name>_<归档主干>`，各最多 48 字符），旧版包取归档主干；载荷文件（去掉载荷根前缀、跳过垃圾条目，归档根即载荷根时排除包级文件）进 `Mod-disabled/<key>/`，包级文件进 `Mod-disabled/.ffm-pack/<key>/`；`.ffm-meta` 增加 `archive`、`idAccepted`、`gameMin`/`gameMax`/`gameDev`，`specVersion` 改为字符串，去掉 `homepage`/`updateCode`；`lastErrorDetail` 保存错误细节。
+* `ModManagerActivity.java`：详情页只在 `id` 被接受时显示 `id`，另有 `name`、`archive`、`version_name`、`version_code`、`spec_version`、`game_version` 及 `game_version.min/max/dev`、`authors`、`license`、`description`、`links`、type/source/installed/files/path；导入被拒绝时提示后附错误细节。
+* 本地化：`l10n_round7.py` 重建 —— 23 个键（警告标题、7 个警告、15 个错误），删掉 3 个作废的键（`mm_err_verfmt`、`mm_err_ambiguous`、`mm_warn_badfield`）；10 个主语种覆盖全部 23 个，其余 18 个语种新增的 11 个键回落英文；共 239 个键。
+* 文档：`mod-format.md` 第 1.6 节按正式规范重写（中英）；`flow.md`、`build.md` 同步；`core/assets/Mod/` 里的内置示例仍是原版游戏的 `mod.json` 示例，归档导入会以 `nomodtxt` 拒绝。
+* 用例：`ModPackTest.java` 重写，自带手写 zip 构造器（可设 flags、method、host、外部属性）：446 项覆盖第 10 节每一行、载荷根、垃圾条目、bundle、TOML 边界、安装布局、旧版路径、库里的文档与链接；`PureTest` 不变（35 项）。
+* 未实现：运行中游戏版本超出 `game_version` 的提示（第 6.3 节 SHOULD）与第 7.2 节的按语言挑选页面顺序；bundle 只拒绝不读取。
+
+**结果**：73 个 class 文件，`classes4.dex` 132568 字节；`gen_l10n.py` 共 239 个键（10 个主语种 `239/239`，18 个语种 `228/239`），Java 引用 89 个键全部覆盖；`PureTest` 35 项与 `ModPackTest` 446 项全过；`build.ps1` → `BUILD OK`；`verify_apk.ps1` → `RESULT: PASS`（`ffm_` 资源 239 条，`versionName` 仍为 13.2.0）。
+
+**仍开放**：译文机器生成（第 7 轮新增的 11 个键只有 10 个主语种有）；`files` 字段把 `.ffm-meta` 自身算了进去；bundle 及 bundle 格式；游戏版本范围提示。见 [flow.md](flow.md) 第 3 节。
+
+---
+
 ## 踩过的坑（速查）
 
 | 坑 | 教训 |

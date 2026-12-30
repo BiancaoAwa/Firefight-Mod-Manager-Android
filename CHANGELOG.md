@@ -3,15 +3,17 @@
 ## [0.1.4] - 2026-12-31
 
 ### Added
-- feat(modpack): read Firefight mod package format 0.1.0 — validate `Mod_Information.toml`, apply the accept/reject table of the specification, install only the payload and keep the package files in `Mod-disabled/.ffm-pack/<id>/`
-- feat(modpack): TOML reader (`Toml.java`) and the package reader (`ModPack.java`, plain Java without Android dependencies)
-- feat(mods): per-mod details page showing the stored metadata, the import warnings and the `DOCS` pages, with a plain-text document viewer
-- feat(mods): warn after an import that carried warnings; failed imports name the cause
+- feat(modpack): read Firefight mod packages per the published specification v0.1.0 — central-directory checks (encryption, compression method, symbolic links, duplicate paths), the payload-root rules of section 5, metadata validation of sections 6 and 10, and the DOCS index of section 7
+- feat(modpack): TOML v1.0 reader (`Toml.java`: multi-line strings, literal/quoted/dotted keys, hex/octal/binary integers, `inf`/`nan`, date-times, duplicate-key detection) and the package reader (`ModPack.java`, plain Java without Android dependencies)
+- feat(mods): per-mod details page showing `id` (when accepted), `name`, `archive`, `version_name`, `version_code`, `spec_version`, `game_version` (with `min`/`max`/`dev`), `authors`, `license`, `description`, `links`, the import warnings and the `DOCS` pages, with a plain-text document viewer
+- feat(mods): warn after an import that carried warnings; a rejected import names the cause together with the offending field or entry
 - feat(mods): accept `.ffmod` in "open with" (matched by file-name suffix)
 
 ### Changed
-- refactor(importer): packages without metadata keep the legacy import rules (an archive with several `mod.txt` folders still installs one mod per folder) and record the `meta_missing` warning
-- chore(l10n): 231 keys in all 28 languages (round 7: import error codes, warning codes)
+- refactor(importer): one install path for spec and legacy packages — payload files go to `Mod-disabled/<key>/`, package files (metadata, `README.md`, `LICENSE`, `DOCS/`) to `Mod-disabled/.ffm-pack/<key>/`; the library key is the accepted `id`, otherwise the pair `name` + archive file name; legacy packages use the archive base name and keep the `meta_missing` warning
+- fix(modpack): archives carrying several mods (a bundle) are rejected with `bundle`, and an archive without `mod.txt` with `nomodtxt`; they used to be installed as several mods or as one loose mod
+- refactor(meta): `.ffm-meta` stores `archive`, `idAccepted`, `gameMin`/`gameMax`/`gameDev` and `specVersion` as a string; `homepage`/`updateCode` removed (the format uses `links` and the `game_version` table)
+- chore(l10n): 239 keys; round 7 rebuilt for the published error and warning codes (23 keys, ten main languages complete, the rest fall back to English)
 
 ## [0.1.3] - 2026-10-15
 

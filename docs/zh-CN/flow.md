@@ -93,16 +93,16 @@ flowchart TB
     subgraph TODO["TODO"]
         T1["l10n_round6.py / l10n_round7.py<br/>译文由自动流程生成，未经母语者校对"]
         T2["ModImporter.readMeta<br/>文件计数把 .ffm-meta 也算了进去"]
-        T3["ModImporter 旧版多模组包<br/>id 唯一性只在单个包内检查"]
-        T4["Toml.java<br/>不支持日期时间与多行字符串"]
-        T5["core/tools/test/<br/>尚未进仓库"]
+        T3["bundle（一个归档多个模组）<br/>以 bundle 拒绝；bundle 格式未读取"]
+        T4["ModPack.inspect<br/>不提示游戏版本超出 game_version，未实现 7.2 语言挑选"]
+        T5["core/assets/Mod/<br/>示例是原版游戏的 mod.json 示例，不是规范包"]
     end
 ```
 
 | 项 | 位置 | 影响范围 |
 | --- | --- | --- |
-| 自动生成的译文 | `core/tools/l10n_round6.py`、`l10n_round7.py` | 关于页、许可证、退出对话框、导入错误与警告的措辞在部分语种可能不地道 |
+| 自动生成的译文 | `core/tools/l10n_round6.py`、`l10n_round7.py` | 关于页、许可证、退出对话框、导入错误与警告的措辞在部分语种可能不地道；第 7 轮新增的 11 个键只有 10 个主语种有译文（其余回落英文） |
 | 文件计数含元数据文件 | `ModImporter.readMeta` | 详情页的 `files` 字段把 `.ffm-meta` 也算了进去 |
-| 旧版包 id 只在包内唯一 | `ModImporter.installLegacy` | 两个旧版包可能落到同一个库 id，后装的会替换先装的 |
-| 不支持日期时间 / 多行字符串 | `Toml.java` | 用了 TOML 日期或多行字符串的元数据会被判为 `badmeta` |
-| 离线用例未进仓库 | `core/tools/test/` | 克隆仓库的人不会跑到这 35 + 163 项检查 |
+| 不读取 bundle | `ModPack.inspect`、`ModImporter.installPackage` | 一个归档里装多个模组时以 `bundle` 拒绝；独立的 bundle 格式未实现 |
+| 游戏版本范围与按语言选文档 | `ModPack.validate`、`ModPack.listDocs` | 正在运行的游戏版本超出 `game_version` 时不提示（规范 SHOULD）；文档列表 = 索引 + `DOCS/` 目录，不按 7.2 节的语言顺序挑选 |
+| 内置示例不是规范包 | `core/assets/Mod/example-mod.zip`、`sample-dir/` | 原版游戏的示例（`mod.json`，没有 `mod.txt`），直接导入 zip 会以 `nomodtxt` 失败 |

@@ -93,16 +93,16 @@ flowchart TB
     subgraph TODO["TODO"]
         T1["l10n_round6.py / l10n_round7.py<br/>translations are machine generated, not proof-read"]
         T2["ModImporter.readMeta<br/>the file count includes .ffm-meta"]
-        T3["ModImporter legacy multi-mod archives<br/>id uniqueness is checked inside one archive only"]
-        T4["Toml.java<br/>no date-time values and no multi-line strings"]
-        T5["core/tools/test/<br/>not committed yet"]
+        T3["bundles (several mods in one archive)<br/>rejected with bundle; the bundle format is not read"]
+        T4["ModPack.inspect<br/>no notice when the game lies outside game_version, no 7.2 language resolution"]
+        T5["core/assets/Mod/<br/>samples are the original game's mod.json samples, not spec packages"]
     end
 ```
 
 | Item | Where | Effect |
 | --- | --- | --- |
-| Machine-generated translations | `core/tools/l10n_round6.py`, `l10n_round7.py` | wording of the about pages, licence, exit dialog, import errors and warnings may be off in some languages |
+| Machine-generated translations | `core/tools/l10n_round6.py`, `l10n_round7.py` | wording of the about pages, licence, exit dialog, import errors and warnings may be off in some languages; the 11 new round 7 keys exist in the ten main languages only (others fall back to English) |
 | File count includes the metadata file | `ModImporter.readMeta` | the `files` field on the details page counts `.ffm-meta` itself |
-| Legacy id uniqueness is per archive | `ModImporter.installLegacy` | two legacy archives may pick the same library id; installing the second replaces the first |
-| No date-time / multi-line string support | `Toml.java` | a metadata file using TOML dates or multi-line strings is rejected as `badmeta` |
-| Offline checks not in the repository | `core/tools/test/` | the 35 + 163 checks are not run by anyone cloning the repository |
+| Bundles are not read | `ModPack.inspect`, `ModImporter.installPackage` | an archive with several mods is rejected with `bundle`; the separate bundle format is not implemented |
+| Game version range and localised docs | `ModPack.validate`, `ModPack.listDocs` | no notice when the running game is outside `game_version` (SHOULD in the spec); docs pages are listed by the index plus the `DOCS/` folder, not resolved by section 7.2 |
+| Bundled samples are not spec packages | `core/assets/Mod/example-mod.zip`, `sample-dir/` | original game samples (`mod.json`, no `mod.txt`); importing the zip fails with `nomodtxt` |
