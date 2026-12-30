@@ -321,6 +321,33 @@ Python 走 `tokenize` 只删 `COMMENT`，PowerShell 逐行做引号感知），�
 
 ---
 
+## 第 16 轮：重建底层读取代码（每个压缩包、每个条目、每次详情页少做活）
+
+**需求**：重新构建底层代码使其优化。
+
+**时间花在哪**（合成归档：3126 个条目、3.5 MB，元数据含 30 条 links、80 篇索引文档和 `DOCS/` 下 40 篇额外页面；同一台机器的 Windows JVM，同一份数据）：
+
+| 工作 | 优化前 | 优化后 |
+| --- | --- | --- |
+| `ModPack.inspect` × 20 | 377 ms | 196 ms |
+| `ModImporter.installZip` × 2 | 8613 ms | 5817 ms |
+| `listLinks` + `listDocs` 一对 × 200 | 39308 ms | 3171 ms |
+
+**改了什么**：
+
+* `ModPack.normEntry`：用一次下标扫描代替 `split("/", -1)`；UTF-8 段长按字符直接数，不再为每段生成字节数组。
+* `equalsCI` / `isJunk` / `regionCI`：在区间上做 ASCII 大小写不敏感比较，检查一个名字不再分配子串和小写副本。
+* `ModPack.decodeName`：带 UTF-8 标志的名字以前会做两次严格 UTF-8 解码，现在只做一次，`UTF-8` 字符集放进常量。
+* `ModPack.view(File)`：详情页整页一次读完 —— 库目录只列一次、元数据文件只解析一次，文档路径走「精确名 + 小写名」映射，不再为每篇文档逐级 `listFiles` 并解析规范路径。`listDocs`、`listLinks` 委托给它；`ModManagerActivity.showModDetail` 只调一次，不再两个都调。
+* `ModImporter`：`stats(File)` 一次遍历同时算出文件数与字节数（槽位列表、当前启用模组、已安装元数据）；调用方传入归档路径时按源文件长度预分配读取缓冲，不再从 32 字节一路扩容；保留文件与垃圾条目改用集合查找；一次安装只写一遍 `installed.json`（`finishInstall`），不再写两遍。
+* 资源收尾：`readText` 在 `finally` 里关流；`writeMeta`、`writeOrder`、`writeIndex` 共用 `writeText(File, String)`，任何路径都会关流。
+* 删掉 `ModImporter` 里的遗留死代码：`extractZip`、`commonRoot`、`stripPrefix`、`isJunkPath`、`uniqueId`、`readModJson`（规范读取方落地后已无调用者）。
+* 用例：`ModPackTest.testDocs` 新增 11 项 `view` 检查（链接、索引文档、未索引页面、全小写 `docs/` 目录下的真实拼写、目录不存在与 null）。
+
+**结果**：74 个 class 文件，`classes4.dex` 132100 字节（比优化前小 468 字节）；239 个键，Java 引用的 89 个全部覆盖；`PureTest` 35 项与 `ModPackTest` 457 项全过；`build.ps1` → `BUILD OK`；`verify_apk.ps1` → `RESULT: PASS`（`ffm_` 资源 239 条，`versionName` 仍为 13.2.0）。
+
+---
+
 ## 踩过的坑（速查）
 
 | 坑 | 教训 |

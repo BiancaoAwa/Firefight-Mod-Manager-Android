@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -144,38 +145,55 @@ public final class ModPack {
         if (raw == null) {
             return null;
         }
-        String s = raw.replace('\\', '/');
-        if (s.length() == 0 || s.startsWith("/")) {
+        String s = raw.indexOf('\\') >= 0 ? raw.replace('\\', '/') : raw;
+        int n = s.length();
+        if (n == 0 || s.charAt(0) == '/') {
             return null;
         }
-        String[] parts = s.split("/", -1);
-        for (int i = 0; i < parts.length; i++) {
-            String seg = parts[i];
-            if (seg.length() == 0) {
-                if (i == parts.length - 1 && s.endsWith("/") && i > 0) {
-                    continue;
+        int segStart = 0;
+        for (int i = 0; i <= n; i++) {
+            if (i < n && s.charAt(i) != '/') {
+                continue;
+            }
+            int segLen = i - segStart;
+            if (segLen == 0) {
+                // an empty last segment is the marker of a directory entry ("DOCS/")
+                if (i == n && s.charAt(n - 1) == '/') {
+                    break;
                 }
                 return null;
             }
-            if ("..".equals(seg)) {
+            if (segLen == 2 && s.charAt(segStart) == '.' && s.charAt(segStart + 1) == '.') {
                 return null;
             }
-            if (seg.length() >= 2 && seg.charAt(1) == ':') {
+            if (segLen >= 2 && s.charAt(segStart + 1) == ':') {
                 return null;
             }
-            if (utf8Length(seg) > 255) {
+            if (utf8Length(s, segStart, i) > 255) {
                 return null;
             }
+            segStart = i + 1;
         }
         return s;
     }
 
-    private static int utf8Length(String s) {
-        try {
-            return s.getBytes("UTF-8").length;
-        } catch (Throwable t) {
-            return s.length();
+    /** UTF-8 byte length of s[from, to) without building a byte array. */
+    private static int utf8Length(String s, int from, int to) {
+        int n = 0;
+        for (int i = from; i < to; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                n += 1;
+            } else if (c < 0x800) {
+                n += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < to && Character.isLowSurrogate(s.charAt(i + 1))) {
+                n += 4;
+                i++;
+            } else {
+                n += 3;
+            }
         }
+        return n;
     }
 
     /** ASCII-only lower case (spec names match ASCII case-insensitively). */
@@ -194,8 +212,32 @@ public final class ModPack {
     }
 
     private static boolean equalsCI(String a, String b) {
-        return a != null && b != null && b.length() == a.length()
-                && asciiLower(a).equals(asciiLower(b));
+        return a != null && b != null && a.length() == b.length()
+                && regionCI(a, 0, a.length(), b);
+    }
+
+    /** ASCII case-insensitive comparison of s[from, to) with lit (no substring). */
+    private static boolean regionCI(String s, int from, int to, String lit) {
+        if (to - from != lit.length()) {
+            return false;
+        }
+        for (int i = 0; i < lit.length(); i++) {
+            char x = s.charAt(from + i);
+            char y = lit.charAt(i);
+            if (x == y) {
+                continue;
+            }
+            if (x >= 'A' && x <= 'Z') {
+                x = (char) (x + 32);
+            }
+            if (y >= 'A' && y <= 'Z') {
+                y = (char) (y + 32);
+            }
+            if (x != y) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String stripSlash(String n) {
@@ -343,7 +385,7 @@ public final class ModPack {
             if (r.lho < 0 || r.lho + 30 > b.length || u32(b, (int) r.lho) != 0x04034b50L) {
                 return null;
             }
-            r.name = decodeName(rawName, (r.flags & 0x800) != 0);
+            r.name = decodeName(rawName);
             r.dir = r.name.endsWith("/") || (r.extAttrs & 0x10) != 0;
             if (r.host == 3 || r.host == 19) {
                 r.mode = (int) ((r.extAttrs >>> 16) & 0xFFFF);
@@ -362,11 +404,9 @@ public final class ModPack {
         return out;
     }
 
-    private static String decodeName(byte[] raw, boolean utf8Flag) {
-        String s = utf8Flag ? strictUtf8(raw) : null;
-        if (s == null) {
-            s = strictUtf8(raw);
-        }
+    /** Decodes an entry name: strict UTF-8 when the bytes are valid, else the code page fallback. */
+    private static String decodeName(byte[] raw) {
+        String s = strictUtf8(raw);
         if (s != null) {
             return s;
         }
@@ -381,9 +421,11 @@ public final class ModPack {
         }
     }
 
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
     private static String strictUtf8(byte[] raw) {
         try {
-            CharsetDecoder dec = Charset.forName("UTF-8").newDecoder()
+            CharsetDecoder dec = UTF8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT);
             return dec.decode(ByteBuffer.wrap(raw)).toString();
@@ -410,18 +452,26 @@ public final class ModPack {
 
     /** Junk entries of the archiving system do not count when locating the payload (section 9). */
     private static boolean isJunk(String norm, boolean dir) {
-        String t = stripSlash(norm);
-        if (t.length() == 0) {
+        int len = norm.length();
+        if (len > 0 && norm.charAt(len - 1) == '/') {
+            len--;
+        }
+        if (len <= 0) {
             return false;
         }
-        if (equalsCI(firstSeg(t), "__MACOSX")) {
+        int sl = norm.indexOf('/');
+        int firstEnd = sl < 0 || sl >= len ? len : sl;
+        if (regionCI(norm, 0, firstEnd, "__MACOSX")) {
             return true;
         }
-        String base = baseNameOf(t);
-        if (base.startsWith("._")) {
+        int bs = norm.lastIndexOf('/', len - 1);
+        int baseStart = bs < 0 ? 0 : bs + 1;
+        if (len - baseStart >= 2 && norm.charAt(baseStart) == '.' && norm.charAt(baseStart + 1) == '_') {
             return true;
         }
-        return equalsCI(base, ".DS_Store") || equalsCI(base, "Thumbs.db") || equalsCI(base, "desktop.ini");
+        return regionCI(norm, baseStart, len, ".DS_Store")
+                || regionCI(norm, baseStart, len, "Thumbs.db")
+                || regionCI(norm, baseStart, len, "desktop.ini");
     }
 
     /** Reads one entry by its exact normalized name. */
@@ -447,8 +497,8 @@ public final class ModPack {
     }
 
     private static byte[] readAll(InputStream in, int cap) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(cap + 1, 65536));
+        byte[] buf = new byte[16384];
         int n;
         while ((n = in.read(buf)) > 0) {
             bos.write(buf, 0, n);
@@ -1108,103 +1158,67 @@ public final class ModPack {
 
     // ---------------------------------------------------------------- library docs
 
+    /** What a stored package shows on its detail page: links and docs, read in one pass. */
+    public static final class View {
+        public List<Link> links = new ArrayList<Link>();
+        public List<Doc> docs = new ArrayList<Doc>();
+    }
+
     /**
      * Pages of a stored package, for display: the indexed docs that exist in packDir, then the
      * .md pages found under DOCS/ that the index does not list.
      */
     public static List<Doc> listDocs(File packDir) {
-        List<Doc> out = new ArrayList<Doc>();
-        if (packDir == null || !packDir.isDirectory()) {
-            return out;
-        }
-        Set<String> seen = new HashSet<String>();
-        File mf = findCiFile(packDir, META_TOML);
-        if (mf == null) {
-            mf = findCiFile(packDir, META_TOML_ALT);
-        }
-        String docsDirName = findCiDir(packDir, "DOCS");
-        if (mf != null) {
-            try {
-                Map<String, Object> m = Toml.parse(readText(mf, MAX_META_BYTES));
-                Object d = m == null ? null : m.get("docs");
-                if (d instanceof List) {
-                    List<?> arr = (List<?>) d;
-                    for (int k = 0; k < arr.size(); k++) {
-                        Object e = arr.get(k);
-                        if (!(e instanceof Map)) {
-                            continue;
-                        }
-                        Map<?, ?> tb = (Map<?, ?>) e;
-                        Object f = tb.get("file");
-                        if (!(f instanceof String)) {
-                            continue;
-                        }
-                        String rel = docPath((String) f);
-                        if (rel == null || rel.endsWith("/")) {
-                            continue;
-                        }
-                        String stored = locateCi(packDir, rel);
-                        if (stored == null || seen.contains(stored)) {
-                            continue;
-                        }
-                        File df = new File(packDir, stored);
-                        if (!df.isFile() || !isInside(df, packDir)) {
-                            continue;
-                        }
-                        Doc doc = new Doc();
-                        doc.file = stored;
-                        Object lng = tb.get("lang");
-                        if (lng instanceof String) {
-                            doc.lang = (String) lng;
-                        } else {
-                            doc.lang = docLang(stored);
-                        }
-                        Object ti = tb.get("title");
-                        doc.title = (ti instanceof String && ((String) ti).length() > 0)
-                                ? (String) ti : docStem(stored);
-                        seen.add(stored);
-                        out.add(doc);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        List<String> extra = new ArrayList<String>();
-        if (docsDirName != null) {
-            collectPages(new File(packDir, docsDirName), packDir, extra);
-        }
-        Collections.sort(extra);
-        for (int k = 0; k < extra.size(); k++) {
-            String rel = extra.get(k);
-            if (seen.contains(rel)) {
-                continue;
-            }
-            Doc doc = new Doc();
-            doc.file = rel;
-            doc.title = docStem(rel);
-            doc.lang = docLang(rel);
-            out.add(doc);
-        }
-        return out;
+        return view(packDir).docs;
     }
 
     /** Links of a stored package (from its metadata file), absolute https only. */
     public static List<Link> listLinks(File packDir) {
-        List<Link> out = new ArrayList<Link>();
+        return view(packDir).links;
+    }
+
+    /**
+     * Reads the whole detail view of a stored package at once: the stored files are listed
+     * once, the metadata file is parsed once, and doc paths are looked up in a map instead of
+     * walking the directory tree again for every entry.
+     */
+    public static View view(File packDir) {
+        View v = new View();
         if (packDir == null || !packDir.isDirectory()) {
-            return out;
+            return v;
         }
-        File mf = findCiFile(packDir, META_TOML);
-        if (mf == null) {
-            mf = findCiFile(packDir, META_TOML_ALT);
+        List<String> files = new ArrayList<String>();
+        walkFiles(packDir, "", files);
+        Set<String> exact = new HashSet<String>(files.size() * 2);
+        Map<String, String> byLower = new HashMap<String, String>(files.size() * 2);
+        for (int k = 0; k < files.size(); k++) {
+            String rel = files.get(k);
+            exact.add(rel);
+            String low = asciiLower(rel);
+            if (!byLower.containsKey(low)) {
+                byLower.put(low, rel);
+            }
         }
-        if (mf == null) {
-            return out;
+        String metaRel = pickTopFile(files, META_TOML);
+        if (metaRel == null) {
+            metaRel = pickTopFile(files, META_TOML_ALT);
         }
-        Map<String, Object> m = Toml.parse(readText(mf, MAX_META_BYTES));
+        Map<String, Object> m = null;
+        if (metaRel != null) {
+            try {
+                m = Toml.parse(readText(new File(packDir, metaRel), MAX_META_BYTES));
+            } catch (Throwable ignored) {
+            }
+        }
+        collectLinks(m, v.links);
+        collectDocs(m, files, exact, byLower, v.docs);
+        return v;
+    }
+
+    private static void collectLinks(Map<String, Object> m, List<Link> out) {
         Object arr = m == null ? null : m.get("links");
         if (!(arr instanceof List)) {
-            return out;
+            return;
         }
         List<?> l = (List<?>) arr;
         for (int k = 0; k < l.size(); k++) {
@@ -1222,41 +1236,130 @@ public final class ModPack {
             link.title = t instanceof String ? (String) t : "";
             out.add(link);
         }
-        return out;
     }
 
-    private static File findCiFile(File dir, String name) {
-        File exact = new File(dir, name);
-        if (exact.isFile()) {
-            return exact;
-        }
-        File[] kids = dir.listFiles();
-        if (kids == null) {
-            return null;
-        }
-        for (int k = 0; k < kids.length; k++) {
-            if (kids[k].isFile() && equalsCI(kids[k].getName(), name)) {
-                return kids[k];
+    private static void collectDocs(Map<String, Object> m, List<String> files,
+            Set<String> exact, Map<String, String> byLower, List<Doc> out) {
+        Set<String> seen = new HashSet<String>();
+        Object d = m == null ? null : m.get("docs");
+        if (d instanceof List) {
+            List<?> arr = (List<?>) d;
+            for (int k = 0; k < arr.size(); k++) {
+                Object e = arr.get(k);
+                if (!(e instanceof Map)) {
+                    continue;
+                }
+                Map<?, ?> tb = (Map<?, ?>) e;
+                Object f = tb.get("file");
+                if (!(f instanceof String)) {
+                    continue;
+                }
+                String rel = docPath((String) f);
+                if (rel == null || rel.endsWith("/")) {
+                    continue;
+                }
+                String stored = exact.contains(rel) ? rel : byLower.get(asciiLower(rel));
+                if (stored == null || seen.contains(stored)) {
+                    continue;
+                }
+                Doc doc = new Doc();
+                doc.file = stored;
+                Object lng = tb.get("lang");
+                if (lng instanceof String) {
+                    doc.lang = (String) lng;
+                } else {
+                    doc.lang = docLang(stored);
+                }
+                Object ti = tb.get("title");
+                doc.title = (ti instanceof String && ((String) ti).length() > 0)
+                        ? (String) ti : docStem(stored);
+                seen.add(stored);
+                out.add(doc);
             }
         }
-        return null;
+        List<String> extra = new ArrayList<String>();
+        String docsSeg = pickTopDir(files, "DOCS");
+        if (docsSeg != null) {
+            String prefix = docsSeg + "/";
+            for (int k = 0; k < files.size(); k++) {
+                String rel = files.get(k);
+                if (!rel.startsWith(prefix)) {
+                    continue;
+                }
+                int sl = rel.lastIndexOf('/');
+                String base = rel.substring(sl + 1);
+                if (base.toLowerCase(Locale.US).endsWith(".md")) {
+                    extra.add(rel);
+                }
+            }
+        }
+        Collections.sort(extra);
+        for (int k = 0; k < extra.size(); k++) {
+            String rel = extra.get(k);
+            if (seen.contains(rel)) {
+                continue;
+            }
+            Doc doc = new Doc();
+            doc.file = rel;
+            doc.title = docStem(rel);
+            doc.lang = docLang(rel);
+            out.add(doc);
+        }
     }
 
-    private static String findCiDir(File dir, String name) {
-        File exact = new File(dir, name);
-        if (exact.isDirectory()) {
-            return exact.getName();
-        }
-        File[] kids = dir.listFiles();
-        if (kids == null) {
-            return null;
-        }
-        for (int k = 0; k < kids.length; k++) {
-            if (kids[k].isDirectory() && equalsCI(kids[k].getName(), name)) {
-                return kids[k].getName();
+    /** Top-level regular file matching name (ASCII case-insensitive); exact spelling preferred. */
+    private static String pickTopFile(List<String> files, String name) {
+        String ci = null;
+        for (int k = 0; k < files.size(); k++) {
+            String rel = files.get(k);
+            if (rel.indexOf('/') >= 0) {
+                continue;
+            }
+            if (name.equals(rel)) {
+                return rel;
+            }
+            if (ci == null && equalsCI(rel, name)) {
+                ci = rel;
             }
         }
-        return null;
+        return ci;
+    }
+
+    /** Name of the top-level directory matching name (ASCII case-insensitive), or null. */
+    private static String pickTopDir(List<String> files, String name) {
+        String ci = null;
+        for (int k = 0; k < files.size(); k++) {
+            String rel = files.get(k);
+            int sl = rel.indexOf('/');
+            if (sl != name.length() || !regionCI(rel, 0, sl, name)) {
+                continue;
+            }
+            String seg = rel.substring(0, sl);
+            if (name.equals(seg)) {
+                return seg;
+            }
+            if (ci == null) {
+                ci = seg;
+            }
+        }
+        return ci;
+    }
+
+    /** Lists the regular files below dir as '/'-separated paths relative to the walk root. */
+    private static void walkFiles(File dir, String prefix, List<String> out) {
+        File[] kids = dir.listFiles();
+        if (kids == null) {
+            return;
+        }
+        for (int k = 0; k < kids.length; k++) {
+            File f = kids[k];
+            String rel = prefix.length() == 0 ? f.getName() : prefix + "/" + f.getName();
+            if (f.isDirectory()) {
+                walkFiles(f, rel, out);
+            } else if (f.isFile()) {
+                out.add(rel);
+            }
+        }
     }
 
     /** Resolves a stored file name case-insensitively; returns the real relative path or null. */
@@ -1297,27 +1400,6 @@ public final class ModPack {
             cur = hit;
         }
         return sb.toString();
-    }
-
-    private static void collectPages(File dir, File root, List<String> out) {
-        if (dir == null || !dir.isDirectory()) {
-            return;
-        }
-        File[] kids = dir.listFiles();
-        if (kids == null) {
-            return;
-        }
-        for (int k = 0; k < kids.length; k++) {
-            File f = kids[k];
-            if (f.isDirectory()) {
-                collectPages(f, root, out);
-            } else if (f.getName().toLowerCase(Locale.US).endsWith(".md")) {
-                String rel = relative(root, f);
-                if (rel != null) {
-                    out.add(rel);
-                }
-            }
-        }
     }
 
     private static String relative(File root, File f) {

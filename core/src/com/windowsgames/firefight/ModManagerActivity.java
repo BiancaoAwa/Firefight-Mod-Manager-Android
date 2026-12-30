@@ -644,7 +644,8 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
         if (e.description.length() > 0) {
             addField("description", e.description);
         }
-        List<ModPack.Link> links = ModPack.listLinks(pack);
+        ModPack.View pv = ModPack.view(pack);
+        List<ModPack.Link> links = pv.links;
         for (int i = 0; i < links.size(); i++) {
             ModPack.Link l = links.get(i);
             addField("links", l.title.length() > 0 ? (l.title + "  " + l.url) : l.url);
@@ -675,7 +676,7 @@ public class ModManagerActivity extends Activity implements View.OnClickListener
             }
         }
 
-        List<ModPack.Doc> docs = ModPack.listDocs(pack);
+        List<ModPack.Doc> docs = pv.docs;
         if (!docs.isEmpty()) {
             content.addView(Ui.subtitle(this, "DOCS"), cardLp());
             for (int i = 0; i < docs.size(); i++) {

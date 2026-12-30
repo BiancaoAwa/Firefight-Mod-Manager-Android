@@ -465,6 +465,50 @@ version range notice. See [flow.md](flow.md) section 3.
 
 ---
 
+## Round 16: rebuilding the core reader (less work per archive, per entry and per page)
+
+**Request**: rebuild the underlying core code so that it is optimised.
+
+**Where the time went** (synthetic archive: 3126 entries, 3.5 MB, metadata with 30 links, 80
+indexed docs and 40 extra pages under `DOCS/`; Windows JVM, same machine, same data):
+
+| Work | Before | After |
+| --- | --- | --- |
+| `ModPack.inspect`, 20 runs | 377 ms | 196 ms |
+| `ModImporter.installZip`, 2 runs | 8613 ms | 5817 ms |
+| `listLinks` + `listDocs` pair, 200 runs | 39308 ms | 3171 ms |
+
+**What changed**:
+
+* `ModPack.normEntry`: replaces `split("/", -1)` with one index scan over the name; the UTF-8
+  segment length is counted from the chars instead of building a byte array per segment.
+* `equalsCI` / `isJunk` / `regionCI`: ASCII case-insensitive comparison on ranges, so checking a
+  name no longer allocates substrings or lower-case copies.
+* `ModPack.decodeName`: the strict UTF-8 attempt ran twice for names carrying the UTF-8 flag;
+  now once, with the `UTF-8` charset held in a constant.
+* `ModPack.view(File)`: reads the whole details page in one pass — the stored files are listed
+  once, the metadata file is parsed once, and doc paths are looked up in an exact / lower-case
+  map instead of walking the directory tree and resolving canonical paths for every doc entry.
+  `listDocs` and `listLinks` delegate to it; `ModManagerActivity.showModDetail` calls it once
+  instead of calling both.
+* `ModImporter`: `stats(File)` counts files and bytes in one walk (slot list, active mod,
+  installed metadata); the archive buffer is sized from the source file when the caller passes
+  its path instead of growing from 32 bytes; kept and junk entries are looked up in sets; an
+  install writes `installed.json` once (`finishInstall`) instead of twice.
+* Resource hygiene: `readText` closes its stream in `finally`; `writeMeta`, `writeOrder` and
+  `writeIndex` share `writeText(File, String)`, which closes on every path.
+* Dead legacy code removed from `ModImporter`: `extractZip`, `commonRoot`, `stripPrefix`,
+  `isJunkPath`, `uniqueId`, `readModJson` (no callers since the spec reader landed).
+* Tests: eleven checks in `ModPackTest.testDocs` for `view` (links, indexed docs, unindexed
+  pages, real spelling in a lower-case `docs/` folder, missing and null directories).
+
+**Result**: 74 class files, `classes4.dex` 132100 bytes (468 bytes smaller than before), 239
+keys with 89 referenced by Java all covered; `PureTest` 35 and `ModPackTest` 457 checks pass;
+`build.ps1` -> `BUILD OK`; `verify_apk.ps1` -> `RESULT: PASS` (239 `ffm_` resource entries,
+`versionName` still 13.2.0).
+
+---
+
 ## Traps hit (quick reference)
 
 | Trap | Lesson |

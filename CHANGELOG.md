@@ -14,6 +14,11 @@
 - fix(modpack): archives carrying several mods (a bundle) are rejected with `bundle`, and an archive without `mod.txt` with `nomodtxt`; they used to be installed as several mods or as one loose mod
 - refactor(meta): `.ffm-meta` stores `archive`, `idAccepted`, `gameMin`/`gameMax`/`gameDev` and `specVersion` as a string; `homepage`/`updateCode` removed (the format uses `links` and the `game_version` table)
 - chore(l10n): 239 keys; round 7 rebuilt for the published error and warning codes (23 keys, ten main languages complete, the rest fall back to English)
+- perf(modpack): `normEntry` scans segments in place instead of `split("/")`, UTF-8 segment lengths are counted from the chars, ASCII case-insensitive compares no longer build substrings or lower-case copies, and `decodeName` decodes each entry name once
+- perf(modpack): `ModPack.view(File)` returns links and docs in one pass — stored files listed once, metadata parsed once, doc paths resolved through a map instead of a per-segment directory walk; `listDocs`/`listLinks` delegate to it and the details page calls it once
+- perf(importer): one walk for file count and byte size (`stats`), archive buffer sized from the source file when its path is passed, set lookups for kept/junk entries, `installed.json` written once per install
+- fix(io): metadata readers close their stream on every path; metadata, order and index files go through one writer that closes in `finally`
+- removed: dead legacy helpers in `ModImporter` (`extractZip`, `commonRoot`, `stripPrefix`, `isJunkPath`, `uniqueId`, `readModJson`)
 
 ## [0.1.3] - 2026-10-15
 

@@ -15,8 +15,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -151,16 +153,30 @@ public final class ModImporter {
 
     private static String readText(InputStream in) {
         try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(1024);
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) {
                 bos.write(buf, 0, n);
             }
-            in.close();
             return new String(bos.toByteArray(), "UTF-8");
         } catch (Throwable t) {
             return "";
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Writes text as UTF-8, replacing any existing file; the stream is closed on every path. */
+    private static void writeText(File f, String text) throws IOException {
+        FileOutputStream out = new FileOutputStream(f, false);
+        try {
+            out.write(text.getBytes("UTF-8"));
+        } finally {
+            out.close();
         }
     }
 
@@ -214,6 +230,32 @@ public final class ModImporter {
             n += kids[i].isDirectory() ? countFiles(kids[i]) : 1;
         }
         return n;
+    }
+
+    /** File count ([0]) and total bytes ([1]) below f, collected in one walk. */
+    private static long[] stats(File f) {
+        long[] r = new long[2];
+        statsInto(f, r);
+        return r;
+    }
+
+    private static void statsInto(File f, long[] r) {
+        if (f == null) {
+            return;
+        }
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (int i = 0; i < kids.length; i++) {
+                    statsInto(kids[i], r);
+                }
+            }
+            return;
+        }
+        if (f.isFile()) {
+            r[0]++;
+            r[1] += f.length();
+        }
     }
 
     public static ModEntry readMeta(File modDir) {
@@ -279,7 +321,7 @@ public final class ModImporter {
         if (e.name.length() == 0) {
             e.name = e.id;
         }
-        e.files = countFiles(modDir);
+        e.files = (int) stats(modDir)[0];
         return e;
     }
 
@@ -356,9 +398,7 @@ public final class ModImporter {
             sb.append("source=").append(oneLine(e.source)).append('\n');
             sb.append("time=").append(oneLine(e.installedTime)).append('\n');
             sb.append("files=").append(e.files).append('\n');
-            FileOutputStream out = new FileOutputStream(new File(modDir, META), false);
-            out.write(sb.toString().getBytes("UTF-8"));
-            out.close();
+            writeText(new File(modDir, META), sb.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -555,8 +595,9 @@ public final class ModImporter {
                     on.name = metaName(new File(lib, on.id));
                 }
             }
-            on.files = countFiles(active);
-            on.bytes = dirSize(active);
+            long[] st = stats(active);
+            on.files = (int) st[0];
+            on.bytes = st[1];
         }
         addSlots(pool, disabledRoot(c), false);
         if (on != null) {
@@ -645,9 +686,7 @@ public final class ModImporter {
             for (int i = 0; i < ids.size(); i++) {
                 sb.append(ids.get(i)).append('\n');
             }
-            FileOutputStream out = new FileOutputStream(new File(root, ORDER), false);
-            out.write(sb.toString().getBytes("UTF-8"));
-            out.close();
+            writeText(new File(root, ORDER), sb.toString());
         } catch (Throwable ignored) {
         }
     }
@@ -725,8 +764,9 @@ public final class ModImporter {
             if (s.name.length() == 0) {
                 s.name = metaName(f);
             }
-            s.files = countFiles(f);
-            s.bytes = dirSize(f);
+            long[] st = stats(f);
+            s.files = (int) st[0];
+            s.bytes = st[1];
             out.add(s);
         }
     }
@@ -935,9 +975,22 @@ public final class ModImporter {
         }
         byte[] all;
         try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            copy(in, bos);
-            in.close();
+            // Size the buffer up front when the caller passes the path of an existing file, so
+            // a large archive does not get copied through repeated buffer growth.
+            int hint = 65536;
+            if (suggestedName != null) {
+                File src = new File(suggestedName);
+                long len = src.isFile() ? src.length() : -1;
+                if (len > 0 && len <= 128L * 1024 * 1024) {
+                    hint = (int) len + 1024;
+                }
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(hint);
+            try {
+                copy(in, bos);
+            } finally {
+                in.close();
+            }
             all = bos.toByteArray();
         } catch (Throwable t) {
             return "fail:" + ModPack.ERR_BADZIP;
@@ -1028,8 +1081,8 @@ public final class ModImporter {
      */
     private static boolean extractSpec(byte[] all, ModPack.Package pk, File payloadTmp, File packTmp) {
         String root = pk.payloadRoot == null ? "" : pk.payloadRoot;
-        List<String> keep = pk.keep;
-        List<String> junk = new ArrayList<String>();
+        Set<String> keep = new HashSet<String>(pk.keep);
+        Set<String> junk = new HashSet<String>();
         for (int i = 0; i < pk.entries.size(); i++) {
             ModPack.Entry en = pk.entries.get(i);
             if (en.junk && !en.dir) {
@@ -1231,7 +1284,6 @@ public final class ModImporter {
             finishInstall(e, dst, modRoot, "file:" + suggestedName);
             lastInstalledIds.add(key);
             lastInstalledId = key;
-            writeIndex(modRoot);
             return "ok";
         } catch (Throwable t) {
             deleteTree(tmp);
@@ -1300,82 +1352,12 @@ public final class ModImporter {
         return false;
     }
 
-    /** Appends _2, _3 ... until the id is free among ids used by the same archive. */
-    private static String uniqueId(File modRoot, String id, List<String> used) {
-        String candidate = id;
-        int n = 2;
-        while (used.contains(candidate)) {
-            candidate = id + "_" + n;
-            n++;
-        }
-        return candidate;
-    }
-
     private static boolean isJunkName(String name) {
         if (name == null) {
             return false;
         }
         return "__MACOSX".equals(name) || ".DS_Store".equals(name) || "Thumbs.db".equals(name)
                 || "desktop.ini".equals(name) || name.equalsIgnoreCase("__MACOSX");
-    }
-
-    private static boolean isJunkPath(String name) {
-        if (name == null) {
-            return false;
-        }
-        String[] parts = name.split("/");
-        for (int i = 0; i < parts.length; i++) {
-            if (isJunkName(parts[i])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static ModEntry readModJson(File dir) {
-        ModEntry e = new ModEntry();
-        File j = new File(dir, "mod.json");
-        if (j.isFile()) {
-            try {
-                FileInputStream in = new FileInputStream(j);
-                String text = readText(in);
-                e.id = safeName(jsonGet(text, "id"));
-                e.name = jsonGet(text, "name");
-                e.version = jsonGet(text, "version");
-                e.gameVersion = jsonGet(text, "gameVersion");
-                e.type = jsonGet(text, "type");
-                e.description = jsonGet(text, "description");
-            } catch (Throwable ignored) {
-            }
-        }
-
-        if (e.id == null || e.id.length() == 0 || e.name == null || e.name.length() == 0) {
-            File mt = new File(dir, "mod.txt");
-            if (mt.isFile()) {
-                try {
-                    String txt = readText(new FileInputStream(mt));
-                    String nm = tagGet(txt, "name");
-                    String au = tagGet(txt, "author");
-                    if (e.name == null || e.name.length() == 0) {
-                        e.name = nm;
-                    }
-                    if (e.id == null || e.id.length() == 0) {
-                        e.id = safeName(nm);
-                    }
-                    if (e.description == null || e.description.length() == 0) {
-                        e.description = au == null || au.length() == 0 ? "" : ("by " + au);
-                    }
-                    if (e.type == null || e.type.length() == 0) {
-                        e.type = "mod.txt";
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        if (e.name == null || e.name.length() == 0) {
-            e.name = e.id;
-        }
-        return e;
     }
 
     public static String tagGet(String text, String tag) {
@@ -1402,134 +1384,6 @@ public final class ModImporter {
         writeIndex(modRoot);
     }
 
-    public static int extractZip(InputStream raw, File dst, boolean stripRoot) {
-        int count = 0;
-        try {
-            byte[] all = null;
-            if (stripRoot) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                copy(raw, bos);
-                raw.close();
-                all = bos.toByteArray();
-                String root = commonRoot(all);
-                if (root != null) {
-                    all = stripPrefix(all, root);
-                }
-            }
-            ZipInputStream zin = new ZipInputStream(
-                    all != null ? new java.io.ByteArrayInputStream(all) : raw);
-            ZipEntry ze;
-            while ((ze = zin.getNextEntry()) != null) {
-                String name = ze.getName().replace('\\', '/');
-                if (name.startsWith("/")) {
-                    name = name.substring(1);
-                }
-                if (name.length() == 0 || name.contains("..") || isJunkPath(name)) {
-                    zin.closeEntry();
-                    continue;
-                }
-                File out = new File(dst, name);
-                String canDst = dst.getCanonicalPath();
-                String canOut = out.getCanonicalPath();
-                if (!canOut.startsWith(canDst)) {
-                    zin.closeEntry();
-                    continue;
-                }
-                if (ze.isDirectory()) {
-                    out.mkdirs();
-                } else {
-                    File parent = out.getParentFile();
-                    if (parent != null && !parent.isDirectory()) {
-                        parent.mkdirs();
-                    }
-                    FileOutputStream fos = new FileOutputStream(out);
-                    try {
-                        copy(zin, fos);
-                    } finally {
-                        fos.close();
-                    }
-                    count++;
-                }
-                zin.closeEntry();
-            }
-            zin.close();
-        } catch (Throwable ignored) {
-        }
-        return count;
-    }
-
-    private static String commonRoot(byte[] zip) {
-        try {
-            java.util.zip.ZipInputStream zin =
-                    new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zip));
-            String root = null;
-            ZipEntry ze;
-            while ((ze = zin.getNextEntry()) != null) {
-                String n = ze.getName().replace('\\', '/');
-                int slash = n.indexOf('/');
-                zin.closeEntry();
-                if (slash <= 0) {
-                    return null;
-                }
-                String head = n.substring(0, slash);
-                if (root == null) {
-                    root = head;
-                } else if (!root.equals(head)) {
-                    return null;
-                }
-            }
-            zin.close();
-            return root;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static byte[] stripPrefix(byte[] zip, String prefix) throws IOException {
-        File tmpIn = File.createTempFile("ffm", ".zip");
-        FileOutputStream fos = new FileOutputStream(tmpIn);
-        fos.write(zip);
-        fos.close();
-        File tmpOut = File.createTempFile("ffm", ".out");
-        java.util.zip.ZipInputStream zin =
-                new java.util.zip.ZipInputStream(new FileInputStream(tmpIn));
-        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(new FileOutputStream(tmpOut));
-        byte[] buf = new byte[65536];
-        ZipEntry ze;
-        try {
-            while ((ze = zin.getNextEntry()) != null) {
-                String n = ze.getName().replace('\\', '/');
-                if (!n.startsWith(prefix + "/")) {
-                    zin.closeEntry();
-                    continue;
-                }
-                String nn = n.substring(prefix.length() + 1);
-                if (nn.length() == 0) {
-                    zin.closeEntry();
-                    continue;
-                }
-                ZipEntry out = new ZipEntry(nn);
-                zos.putNextEntry(out);
-                int k;
-                while ((k = zin.read(buf)) > 0) {
-                    zos.write(buf, 0, k);
-                }
-                zos.closeEntry();
-                zin.closeEntry();
-            }
-        } finally {
-            zos.close();
-            zin.close();
-            tmpIn.delete();
-        }
-        FileInputStream in = new FileInputStream(tmpOut);
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        copy(in, bos);
-        in.close();
-        tmpOut.delete();
-        return bos.toByteArray();
-    }
-
     public static void writeIndex(File modRoot) {
         if (modRoot == null) {
             return;
@@ -1553,9 +1407,7 @@ public final class ModImporter {
                 sb.append('\n');
             }
             sb.append("  ]\n}\n");
-            FileOutputStream out = new FileOutputStream(new File(modRoot, INDEX), false);
-            out.write(sb.toString().getBytes("UTF-8"));
-            out.close();
+            writeText(new File(modRoot, INDEX), sb.toString());
         } catch (Throwable ignored) {
         }
     }

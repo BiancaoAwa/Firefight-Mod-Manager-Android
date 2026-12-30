@@ -976,6 +976,22 @@ public class ModPackTest {
         eq("lower-case docs dir: unindexed lang", "fr", d2.get(1).lang);
         eq("lower-case docs dir: unindexed title is stem", "Two", d2.get(1).title);
         eq("lower-case docs read", "# deux\n", ModPack.readDoc(pack2, "DOCS/Two_fr.md"));
+
+        // one-pass detail view: links, indexed docs and unindexed pages come back together
+        ModPack.View view = ModPack.view(pack);
+        eq("view links count", 1, view.links.size());
+        eq("view link url", "https://example.com/p", view.links.get(0).url);
+        eq("view link title", "Home", view.links.get(0).title);
+        eq("view docs count", 3, view.docs.size());
+        eq("view doc 0 file", "DOCS/About.md", view.docs.get(0).file);
+        eq("view doc 0 title", "关于", view.docs.get(0).title);
+        eq("view doc 2 file", "DOCS/Extra_en.md", view.docs.get(2).file);
+        ModPack.View v2 = ModPack.view(pack2);
+        eq("view lower-case docs count", 2, v2.docs.size());
+        eq("view lower-case docs real spelling", "docs/One.md", v2.docs.get(0).file);
+        eq("view of a missing dir is empty", 0, ModPack.view(new File(root, "nope")).docs.size()
+                + ModPack.view(new File(root, "nope")).links.size());
+        eq("view of null dir is empty", 0, ModPack.view(null).docs.size());
     }
 
     // ---------------------------------------------------------------- raw zip builder
