@@ -11,7 +11,7 @@ param(
     [string]$KeyAlias = "",
     [string]$KeyPass = "",
     [string]$OutDir = "",
-    [string]$OutName = "Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk",
+    [string]$OutName = "Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk",
     [switch]$NoSign
 )
 

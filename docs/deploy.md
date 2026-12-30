@@ -37,12 +37,18 @@ It does not change game logic; it borrows the game's package name and sandbox:
 
 ### 2.1 Input
 
-* **Your own Firefight APK** (the one you already modded). How to tell: it must decode into
-  `smali/com/windowsgames/firefight/` and an `assets/` directory, with package name
-  `com.windowsgames.firefight` and version 13.2.0 (`versionCode 13200`). This project was
-  developed against `Sean's 13.2.0_Mod_v35(1).apk` (272 MB).
+* **Your own Firefight APK** (your modded build, or a newer stock APK). How to tell: it must
+  decode into `smali/com/windowsgames/firefight/` and an `assets/` directory, with package
+  name `com.windowsgames.firefight`. This project was built against `Sean's 13.4.1.APK`
+  (203 MB, `versionCode 13410`); the older 13.2.0 Mod v35 package patches the same way.
+* **The maps** (13.4.1 only). `Sean's 13.4.1.APK` is a base package: `assets/` holds only
+  `Data`, `Images`, `Sounds` and `dexopt`, no `Maps`, and the game stops at
+  "The map package: ASTM can't be found". Point `-MapsDir` at the `Maps` directory of the PC
+  (Steam) Firefight install of the same version; its 36 map folders are copied to
+  `work/v1341/assets/Maps/` and packed into the APK.
 * Note: do **not** use the unmodded original package as input, otherwise the mod content you
-  worked on will not be inside.
+  worked on will not be inside (the 13.4.1 base has no mod content of its own; the manager
+  adds only the sample mods).
 
 ### 2.2 Toolchain
 
@@ -69,8 +75,9 @@ is absent it falls back to `keytool` creating an `androiddebugkey` (password `an
 
 ### 2.3 Disk and system
 
-* **1.5 GB or more of free disk space**: the worktree is about 340 MB, the build
-  intermediates (unsigned/aligned/signed) about 780 MB, and the output package about 260 MB.
+* **3.5 GB or more of free disk space**: the worktree is about 340 MB (roughly 830 MB after
+  the 36 maps are copied in), the build intermediates (unsigned/aligned/signed) about 2 GB,
+  and the output package about 690 MB.
 * Windows with PowerShell (`pwsh` 7 or Windows PowerShell 5.1; the examples use `pwsh`,
   replace it with `powershell` on 5.1). The scripts are PowerShell; porting them to
   Linux/macOS is up to you.
@@ -86,21 +93,22 @@ Open PowerShell in the repository root:
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 # 1) decode the game + patch (2-4 minutes)
-pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\Sean's 13.2.0_Mod_v35(1).apk"
+pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\Sean's 13.4.1.APK" `
+    -MapsDir "D:\Program Files (x86)\Steam\steamapps\common\Firefight\Maps"
 
-# 2) compile the manager and produce the package (5-10 minutes; rebuilding 230 MB+ with apktool is slow)
+# 2) compile the manager and produce the package (5-10 minutes; rebuilding 600 MB+ with apktool is slow)
 pwsh -File core/tools/build.ps1
 
 # 3) static verification (optional but strongly recommended)
 pwsh -File core/tools/verify_apk.ps1
 ```
 
-Artifact: `out/Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk` (about 260 MB).
+Artifact: `out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk` (about 690 MB with all 36 maps).
 
 Install it on a device:
 
 ```powershell
-adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk
+adb install -r out\Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk
 ```
 
 If the device already has an app with the same package name but a different signature,
@@ -118,19 +126,24 @@ adb uninstall com.windowsgames.firefight
 ### 4.1 `prepare_work.ps1`
 
 1. Resolves the toolchain and prepares `core/framework/1.apk`.
-2. `apktool d -f -p core/framework -o core/work/v35 <your APK>`; the decode log goes to
+2. `apktool d -f -p core/framework -o core/work/v1341 <your APK>`; the decode log goes to
    `core/logs/decode.log`.
-3. Runs `core/tools/patch_worktree.py`, which performs three idempotent patches:
+3. Runs `core/tools/patch_worktree.py`, which performs four idempotent patches:
    * **Register the two Activities**: after the game's own `MyGame` in `AndroidManifest.xml`,
      insert `ModManagerActivity` (`exported=false`) and `ModImportActivity` (`exported=true`
      with 3 intent-filters: `VIEW application/zip`, `VIEW application/x-zip-compressed`,
-     `SEND application/zip`). Running it again does not insert a second copy.
-   * **Add the sample mods**: `core/assets/Mod/` -> `work/v35/assets/Mod/`.
+     `SEND application/zip`, plus the `.ffmod` name filters). Running it again does not insert
+     a second copy.
+   * **Keep jpg assets stored**: add `jpg` to `doNotCompress` in `apktool.yml`. The 13.4.1
+     base APK has no jpg asset, so apktool would otherwise deflate the 993 map tiles.
+   * **Add the sample mods**: `core/assets/Mod/` -> `work/v1341/assets/Mod/`.
    * **Make room for the old game entry point**: back up
      `smali*/com/windowsgames/firefight/MyGame.smali` to `core/backup/MyGame.smali.orig`
      and delete it -- the new `MyGame` comes from Java source, and only one copy of that
      class name may exist in the dex files.
-4. Self-check: prints whether both Activities are registered and whether the old smali is
+4. With `-MapsDir <dir>`, copies `<dir>\*` (one folder per map code) to
+   `work/v1341/assets/Maps/`. An existing `assets/Maps` is overwritten file by file.
+5. Self-check: prints whether both Activities are registered and whether the old smali is
    gone, and exits with an error if not.
 
 `-Force` deletes an existing worktree and starts over; `-SkipPatch` only decodes without
@@ -145,7 +158,7 @@ patching (for when you edit the worktree by hand).
 | [3/8] | `javac --release 8` compiles the `SDLActivity` stub in `core/stub` | Only so the manager sources compile; never packaged |
 | [4/8] | `javac --release 8` compiles all of `core/src` -> `jar` | Prints the class count |
 | [5/8] | `d8 --min-api 24 --release` produces `classes.dex` | |
-| [6/8] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v35` | Log at `core/logs/build-apktool.log` |
+| [6/8] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v1341` | Log at `core/logs/build-apktool.log` |
 | [7/8] | `inject_dex.py` appends `classes.dex` to the APK as **`classes4.dex`** | Append-only: existing dex and `.so` entries are never rewritten, which keeps the huge `.so` entries `stored` (uncompressed) |
 | [8/8] | `zipalign -f -p 4` + `apksigner sign` (v1+v2) | `-NoSign` stops before signing to leave an unsigned package |
 
@@ -166,8 +179,8 @@ to pass):
 * `AndroidManifest.xml` contains `MyGame`, `ModManagerActivity`, `ModImportActivity`;
 * `res` contains the manager strings such as `ffm_mm_*`, and the Chinese/Japanese
   translations can be found (`自定义地图`, `カスタムマップ`);
-* `zipalign` and `apksigner` validation passes, package `com.windowsgames.firefight.mod`,
-  `versionCode 13200`.
+* `zipalign` and `apksigner` validation passes, package `com.windowsgames.firefight`,
+  `versionCode 13410`.
 
 ---
 
@@ -180,6 +193,10 @@ sign your package with the same certificate (`-Keystore`).
 **After launching I only see the prompt, or the game starts after 15 seconds.** That is the
 intended behaviour: "No" or the timeout goes straight into the game, only "Yes" opens the
 manager. To change the default, see `MyGame.java`.
+
+**The game stops at "The map package: ASTM can't be found".** The 13.4.1 base APK ships
+without `assets/Maps`. Re-run `prepare_work.ps1` with `-MapsDir` pointing at the PC (Steam)
+Firefight `Maps` directory, then rebuild.
 
 **No mods/maps in the manager.** The manager reads the mod directory inside the game sandbox
 and only lists *installed* custom mods and maps; with no custom content the list is empty and
@@ -205,7 +222,7 @@ worktree. To go back:
 
 ```powershell
 # reinstall your own original APK
-adb install -r "D:\APK\Sean's 13.2.0_Mod_v35(1).apk"
+adb install -r "D:\APK\Sean's 13.4.1.APK"
 # or wipe everything
 Remove-Item -Recurse -Force core\work, core\build, out
 ```

@@ -5,11 +5,11 @@ Usage:
     python tools/gen_l10n.py
 
 Output:
-    work/v35/res/values/ffm_strings.xml            <- English (default, all keys)
-    work/v35/res/values-<locale>/ffm_strings.xml   <- one file per language (missing keys fall back to English)
+    work/v1341/res/values/ffm_strings.xml            <- English (default, all keys)
+    work/v1341/res/values-<locale>/ffm_strings.xml   <- one file per language (missing keys fall back to English)
 
 Only new files are written; the existing res/values*/strings.xml of the original APK is
-left alone. work/v35/res/values/public.xml already exists, so aapt2 keeps the existing
+left alone. work/v1341/res/values/public.xml already exists, so aapt2 keeps the existing
 resource ids and the new strings get new ones.
 """
 
@@ -20,7 +20,7 @@ from xml.sax.saxutils import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-RES = os.path.join(ROOT, "work", "v35", "res")
+RES = os.path.join(ROOT, "work", "v1341", "res")
 SRC = os.path.join(ROOT, "src")
 
 sys.path.insert(0, HERE)

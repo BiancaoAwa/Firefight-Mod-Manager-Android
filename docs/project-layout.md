@@ -26,7 +26,7 @@ under `docs/`. The only documentation entry point is `README.md`, which links in
 | `core/stub/` | Compile-time stub (`org/libsdl/app/SDLActivity.java`), never packaged | ✅ |
 | `core/assets/` | Assets shipped with the package (sample mods under `Mod/`) | ✅ |
 | `core/tools/` | All scripts (PowerShell + Python); `core/tools/test/` holds the offline JVM checks | ✅ |
-| `core/work/` | Decoded game worktree (`work/v35/`) | ❌ generated, hundreds of MB |
+| `core/work/` | Decoded game worktree (`work/v1341/`) | ❌ generated, hundreds of MB |
 | `core/build/` | javac/d8/apktool intermediates | ❌ |
 | `core/framework/` | apktool framework file `1.apk` (can be extracted from the apktool jar) | ❌ |
 | `core/backup/` | Backups of replaced files such as the original `MyGame.smali` | ❌ (kept for reference, but it is local state) |
@@ -40,8 +40,8 @@ sources, scripts and documentation, less than 1 MB.**
 
 ## 3. Why the worktree is not committed
 
-`core/work/v35/` is decoded from the user's own Firefight APK (about 340 MB, including the
-game's own `res`, `lib/*.so` and `assets`): it is large and this project must not
+`core/work/v1341/` is decoded from the user's own Firefight APK (about 340 MB, about 830 MB
+with the 36 PC maps, including the game's own `res`, `lib/*.so` and `assets`): it is large and this project must not
 redistribute it. It is generated locally by `core/tools/prepare_work.ps1`:
 
 ```powershell

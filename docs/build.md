@@ -8,12 +8,12 @@ here.
 | Script | Purpose |
 | --- | --- |
 | `common.ps1` | Shared library: path variables, toolchain auto-discovery, framework/keystore preparation. Other scripts pull it in with `. "$PSScriptRoot\common.ps1"` |
-| `prepare_work.ps1` | Decodes the game APK into `core/work/v35` and applies the manager patches |
+| `prepare_work.ps1` | Decodes the game APK into `core/work/v1341` and applies the manager patches (`-MapsDir` also copies the PC maps into `assets/Maps`) |
 | `build.ps1` | The 8-step build: localisation -> compile -> d8 -> apktool rebuild -> dex injection -> align and sign |
 | `verify_apk.ps1` | Static verification G1-G9; prints `RESULT: PASS` and exits 0 when everything passes |
 | `smoke_test.ps1` | On-device smoke test: `adb install -r` -> launch -> screenshot -> collect logcat/crash/directory listing |
 | `gen_l10n.py` | Merges the seven string tables, writes `res/values*/ffm_strings.xml`, validates the keys |
-| `patch_worktree.py` | Idempotent worktree patches (manifest + sample mods + removing the old MyGame.smali) |
+| `patch_worktree.py` | Idempotent worktree patches (manifest + stored jpg + sample mods + removing the old MyGame.smali) |
 | `inject_dex.py` | Appends `classes.dex` to the APK as `classes4.dex` (never rewrites existing entries) |
 | `verify_apk.py` | The zip-level check behind G2 (dex count, whether `.so` is still `stored`) |
 | `apk_grep.py` / `apk_list.py` | Small APK content search/listing helpers for troubleshooting |
@@ -22,7 +22,7 @@ here.
 
 ```powershell
 # decode + patch
-pwsh -File core/tools/prepare_work.ps1 -GameApk <your Firefight APK> [-Force] [-SkipPatch]
+pwsh -File core/tools/prepare_work.ps1 -GameApk <your Firefight APK> [-MapsDir <PC Maps dir>] [-Force] [-SkipPatch]
                                    [-JdkHome <dir>] [-ApktoolJar <jar>] [-Python <exe>]
 
 # build
@@ -69,14 +69,14 @@ exits; it never fails halfway through.
 ```
 [0/8] checking toolchain ...    JDK / android.jar / build-tools / apktool / python
 [1/8] generating res/values*/ffm_strings.xml    languages: 28 (+ default English)
-                                                keys actually referenced by Java: 83, all covered
-[2/8] backing up and removing the old MyGame.smali   backup -> core/backup/MyGame.smali.orig (48557 bytes)
+                                                keys actually referenced by Java: 89, all covered
+[2/8] backing up and removing the old MyGame.smali   backup -> core/backup/MyGame.smali.orig (994 bytes)
 [3/8] javac stub classes (SDLActivity)
-[4/8] javac manager sources                     class files: 61
-[5/8] d8 -> classes.dex                         classes.dex: ~90000 bytes
-[6/8] apktool rebuild of the worktree           unsigned.apk: ~259 MB
+[4/8] javac manager sources                     class files: 74
+[5/8] d8 -> classes.dex                         classes.dex: 132100 bytes
+[6/8] apktool rebuild of the worktree           unsigned.apk: ~564 MB
 [7/8] injecting classes4.dex (append-only)      classes4.dex stored / stored-so-violations: 0
-[8/8] zipalign + apksigner                      signed: out\...apk (~260 MB)
+[8/8] zipalign + apksigner                      signed: out\...apk (~565 MB)
 === BUILD OK ===
 ```
 
@@ -88,7 +88,7 @@ The `verify_apk.ps1` gates:
 | G2 | Zip level: `classes4.dex` was added next to `classes.dex`; `.so` entries are still `stored` (not recompressed) |
 | G3 | `zipalign -c -v 4` |
 | G4 | `apksigner verify --print-certs` |
-| G5 | `aapt2 dump badging` (package `com.windowsgames.firefight.mod`, `versionCode 13200`) |
+| G5 | `aapt2 dump badging` (package `com.windowsgames.firefight`, `versionCode 13410`) |
 | G6 | `dexdump` listing the manager dex's classes |
 | G7 | Size |
 | G8 | `ffm_*` resources present, 23 keys spot-checked, Chinese/Japanese translations readable |
@@ -124,8 +124,8 @@ The PowerShell execution policy is blocking the script. Relax it for the current
 Put an apktool 3.x jar at `core/tools/apktool.jar`, or point at it with `-ApktoolJar`.
 
 **The rebuild is slow or runs out of memory.**
-`apktool b` runs through `java -Xmx4g`; the worktree is 230 MB+, so 3-8 minutes for the
-rebuild is normal. Leave 1.5 GB of free disk space as well.
+`apktool b` runs through `java -Xmx4g`; the worktree is 340 MB (about 830 MB with the 36
+maps), so 3-8 minutes for the rebuild is normal. Leave 3.5 GB of free disk space as well.
 
 **The build succeeds but the APK will not install.**
 See section 6 of [deploy.md](deploy.md) (signature conflict / uninstall first).

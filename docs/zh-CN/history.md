@@ -348,6 +348,33 @@ Python 走 `tokenize` 只删 `COMMENT`，PowerShell 逐行做引号感知），�
 
 ---
 
+## 第 17 轮：Firefight 13.4.1 新底包 + 电脑地图 + 管理器（完整版安装包）
+
+**需求**：下载文件夹里有新版本游戏，把电脑的 map 打包一下，做完整版安装包。
+
+**改了什么**：
+
+* 输入换成新的 `Sean's 13.4.1.APK`（base 包，`versionCode 13410`，3 个 dex，203 MB）：
+  `assets/` 里没有 `Maps`，直接进游戏会停在 "The map package: ASTM can't be found"。
+* `prepare_work.ps1`：新增可选参数 `-MapsDir`，把电脑（Steam）上交战 13.4.1.0 的 36 张地图
+  （1137 个文件，492.7 MB）复制进 `assets/Maps/`。
+* `patch_worktree.py`：`apktool.yml` 的 `doNotCompress` 缺 `jpg` 时补上 —— base 包里没有
+  jpg 资产，不补的话 apktool 会把 993 张地图瓦片全部 deflate。
+* 脚本改指向新工作树 `core/work/v1341` 与 13.4.1 的产物名（`common.ps1`、`gen_l10n.py`、
+  `patch_worktree.py`、`prepare_work.ps1`、`build.ps1`、`verify_apk.ps1`、`smoke_test.ps1`）。
+  第一次构建在发现 `gen_l10n.py` 仍写 `work/v35` 时中止 —— 否则会出一个没有任何 `ffm_*` 文案的包。
+
+**结果**：74 个 class 文件，`classes4.dex` 132100 字节；`build.ps1` → `BUILD OK`；
+`verify_apk.ps1` → `RESULT: PASS`（G2..G9 全 0，`ffm_` 资源 239 条，包名
+`com.windowsgames.firefight`、`versionCode 13410`、`versionName 13.4.1`）；产物
+`out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk`（592,862,691 字节，565.4 MB），仓库测试密钥签名。
+* base 包的 8015 个非资源条目逐字节一致；1137 个地图文件与电脑源文件一致（0 个不符；1065 张
+  图片 stored，36 个 `.dat` 与 36 个 `.txt` deflate）；24 个 `.so` 仍为 stored；`assets/Mod/`
+  有 3 个示例文件。
+* 未上真机，仅静态门禁。
+
+---
+
 ## 踩过的坑（速查）
 
 | 坑 | 教训 |

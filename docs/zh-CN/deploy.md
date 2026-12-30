@@ -33,10 +33,16 @@
 
 ### 2.1 输入
 
-* **你自己的交战 APK**（已经打过模组的那个）。判定方法：能解出 `smali/com/windowsgames/firefight/`
-  与 `assets/` 目录，包名 `com.windowsgames.firefight`，版本 13.2.0（`versionCode 13200`）。
-  本项目开发时用的是 `Sean's 13.2.0_Mod_v35(1).apk`（272 MB）。
-* 注意：**不要**用未打过模组的原始安装包当输入，那样你辛苦做的模组内容不在里面。
+* **你自己的交战 APK**（自己打过模组的包，或更新的官方原包）。判定方法：能解出
+  `smali/com/windowsgames/firefight/` 与 `assets/` 目录，包名 `com.windowsgames.firefight`。
+  本项目这一版用的是 `Sean's 13.4.1.APK`（203 MB，`versionCode 13410`）；旧的 13.2.0 Mod v35 包
+  同样能按这套流程打补丁。
+* **地图**（仅 13.4.1 需要）。`Sean's 13.4.1.APK` 是 base 包：`assets/` 里只有 `Data`、`Images`、
+  `Sounds`、`dexopt`，没有 `Maps`，直接进游戏会停在 "The map package: ASTM can't be found"。
+  用 `-MapsDir` 指向电脑（Steam）上同版本交战的 `Maps` 目录，36 张地图文件夹会复制进
+  `work/v1341/assets/Maps/` 并打进 APK。
+* 注意：**不要**用未打过模组的原始安装包当输入，那样你辛苦做的模组内容不在里面（13.4.1 的
+  base 包本身没有模组内容，管理器只额外放入示例模组）。
 
 ### 2.2 工具链
 
@@ -61,8 +67,8 @@ apktool 需要的框架文件不用自己准备：脚本会从 apktool jar 里�
 
 ### 2.3 磁盘与系统
 
-* 空余磁盘 **1.5 GB 以上**：工作树约 340 MB，构建中间产物（unsigned/aligned/签名包）约 780 MB，
-  输出包约 260 MB。
+* 空余磁盘 **3.5 GB 以上**：工作树约 340 MB（拷进 36 张地图后约 830 MB），构建中间产物
+  （unsigned/aligned/签名包）约 2 GB，输出包约 690 MB。
 * Windows + PowerShell（`pwsh` 7 或 Windows PowerShell 5.1；示例里写 `pwsh`，5.1 上换成
   `powershell`）。脚本用的是 PowerShell 语法，Linux/macOS 上需自行改写。
 
@@ -77,21 +83,22 @@ apktool 需要的框架文件不用自己准备：脚本会从 apktool jar 里�
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 # 1) 反编译游戏 + 打补丁（2~4 分钟）
-pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\Sean's 13.2.0_Mod_v35(1).apk"
+pwsh -File core/tools/prepare_work.ps1 -GameApk "D:\APK\Sean's 13.4.1.APK" `
+    -MapsDir "D:\Program Files (x86)\Steam\steamapps\common\Firefight\Maps"
 
-# 2) 编译管理器并出包（5~10 分钟，apktool 回编译 230 MB+ 比较慢）
+# 2) 编译管理器并出包（5~10 分钟，apktool 回编译 600 MB+ 比较慢）
 pwsh -File core/tools/build.ps1
 
 # 3) 静态验证（可选但强烈建议）
 pwsh -File core/tools/verify_apk.ps1
 ```
 
-产物：`out/Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk`（约 260 MB）。
+产物：`out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk`（含全部 36 张地图，约 690 MB）。
 
 安装到设备：
 
 ```powershell
-adb install -r out\Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk
+adb install -r out\Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk
 ```
 
 如果设备上已经装了别的签名的同包名 App，`adb install -r` 会报
@@ -108,18 +115,22 @@ adb uninstall com.windowsgames.firefight
 ### 4.1 `prepare_work.ps1`
 
 1. 解析工具链，准备 `core/framework/1.apk`。
-2. `apktool d -f -p core/framework -o core/work/v35 <你的 APK>`，反编译日志写
+2. `apktool d -f -p core/framework -o core/work/v1341 <你的 APK>`，反编译日志写
    `core/logs/decode.log`。
-3. 跑 `core/tools/patch_worktree.py`，它对工作树做三件幂等的事：
+3. 跑 `core/tools/patch_worktree.py`，它对工作树做四件幂等的事：
    * **注册两个 Activity**：在 `AndroidManifest.xml` 里游戏自己的 `MyGame` 之后插入
      `ModManagerActivity`（`exported=false`）与 `ModImportActivity`（`exported=true`，
      带 3 个 intent-filter：`VIEW application/zip`、`VIEW application/x-zip-compressed`、
-     `SEND application/zip`）。重复执行不会插第二遍。
-   * **放进示例模组**：`core/assets/Mod/` → `work/v35/assets/Mod/`。
+     `SEND application/zip`，以及 `.ffmod` 文件名过滤）。重复执行不会插第二遍。
+   * **jpg 资产保持不压缩**：往 `apktool.yml` 的 `doNotCompress` 里加 `jpg`。13.4.1 的 base 包
+     没有任何 jpg 资产，不加的话 apktool 会把 993 张地图瓦片全部 deflate。
+   * **放进示例模组**：`core/assets/Mod/` → `work/v1341/assets/Mod/`。
    * **让位旧的游戏入口**：把 `smali*/com/windowsgames/firefight/MyGame.smali`
      备份成 `core/backup/MyGame.smali.orig` 后删除 —— 新的 `MyGame` 由 Java 源码提供，
      同一个类名，dex 里只有一份。
-4. 自检：打印两个 Activity 是否已注册、旧 smali 是否已移除，不通过就报错退出。
+4. 带 `-MapsDir <目录>` 时，把 `<目录>\*`（每个地图代码一个文件夹）复制到
+   `work/v1341/assets/Maps/`；已有的 `assets/Maps` 会被逐文件覆盖。
+5. 自检：打印两个 Activity 是否已注册、旧 smali 是否已移除，不通过就报错退出。
 
 `-Force` 会删掉已有工作树重来；`-SkipPatch` 只反编译不补丁（自己手动改工作树时用）。
 
@@ -132,7 +143,7 @@ adb uninstall com.windowsgames.firefight
 | [3/8] | `javac --release 8` 编译 `core/stub` 里的 `SDLActivity` 桩 | 只是为了让管理器代码能编译过，不进包 |
 | [4/8] | `javac --release 8` 编译 `core/src` 全部源码 → `jar` | 会打印 class 文件数 |
 | [5/8] | `d8 --min-api 24 --release` 转 `classes.dex` | |
-| [6/8] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v35` | 日志 `core/logs/build-apktool.log` |
+| [6/8] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v1341` | 日志 `core/logs/build-apktool.log` |
 | [7/8] | `inject_dex.py` 把 `classes.dex` 以 **`classes4.dex`** 追加进 APK | append-only：原来的 dex 与 `.so` 条目一律不重写，保证体积巨大的 `.so` 仍以 `stored`（不压缩）方式存在 |
 | [8/8] | `zipalign -f -p 4` + `apksigner sign`（v1+v2） | `-NoSign` 可跳过去拿未签名包 |
 
@@ -149,7 +160,7 @@ adb uninstall com.windowsgames.firefight
 * `classes4.dex` 存在，且原有 dex / `.so` 条目没被重写（`.so` 仍是 `stored`）；
 * `AndroidManifest.xml` 里有 `MyGame`、`ModManagerActivity`、`ModImportActivity`；
 * `res` 里有 `ffm_mm_*` 等管理器文案，且中/日译文能查出来（`自定义地图`、`カスタムマップ`）；
-* `zipalign`、`apksigner` 校验通过，包名 `com.windowsgames.firefight.mod`、`versionCode 13200`。
+* `zipalign`、`apksigner` 校验通过，包名 `com.windowsgames.firefight`、`versionCode 13410`。
 
 ---
 
@@ -160,6 +171,9 @@ adb uninstall com.windowsgames.firefight
 
 **启动后只有提示框，或者 15 秒后直接进游戏。** 这是预期行为：提示框选「否」或超时都会
 直接进游戏；选「是」才进管理器。想改默认行为见 `MyGame.java`。
+
+**进游戏停在 "The map package: ASTM can't be found"。** 13.4.1 的 base 包没有 `assets/Maps`。
+带上 `-MapsDir`（指向电脑 Steam 版交战的 `Maps` 目录）重跑 `prepare_work.ps1`，再重新构建。
 
 **管理器里看不到模组/地图。** 管理器读的是游戏沙盒下的模组目录，只显示「已安装」的自定义
 模组与地图；没有任何自定义内容时列表为空并显示占位文案。先用游戏自带的导入功能或管理器的
@@ -182,7 +196,7 @@ adb uninstall com.windowsgames.firefight
 
 ```powershell
 # 直接用自己的原始 APK 重装
-adb install -r "D:\APK\Sean's 13.2.0_Mod_v35(1).apk"
+adb install -r "D:\APK\Sean's 13.4.1.APK"
 # 或彻底清掉
 Remove-Item -Recurse -Force core\work, core\build, out
 ```

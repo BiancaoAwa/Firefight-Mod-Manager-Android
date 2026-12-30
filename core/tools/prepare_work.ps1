@@ -1,4 +1,4 @@
-# Decode the game APK into core/work/v35 and patch it.
+# Decode the game APK into core/work/v1341 and patch it.
 
 [CmdletBinding()]
 param(
@@ -6,6 +6,7 @@ param(
     [string]$JdkHome = "",
     [string]$ApktoolJar = "",
     [string]$Python = "",
+    [string]$MapsDir = "",
     [switch]$Force,
     [switch]$SkipPatch
 )
@@ -50,6 +51,14 @@ Write-Output "  -SkipPatch: skipped (use this when editing the worktree yourself
 } else {
     & $py "$ToolsDir\patch_worktree.py" -w $WorkTree -c $CoreDir
     if ($LASTEXITCODE -ne 0) { Fail "patch" $LASTEXITCODE }
+}
+if ($MapsDir) {
+    if (-not (Test-Path (Join-Path $MapsDir "*"))) { Fail "maps" "maps directory is empty or missing: $MapsDir" }
+    $mapsDst = Join-Path $WorkTree "assets\Maps"
+    New-Item -ItemType Directory -Force -Path $mapsDst | Out-Null
+    Copy-Item -Path (Join-Path $MapsDir "*") -Destination $mapsDst -Recurse -Force
+    $mf = @(Get-ChildItem $mapsDst -Recurse -File)
+    Write-Output "  maps: copied $((Get-ChildItem $mapsDst -Directory).Count) maps ($($mf.Count) files, $([math]::Round(($mf | Measure-Object Length -Sum).Sum/1MB,1)) MB) to assets/Maps"
 }
 
 Write-Step "[3/4] self check"

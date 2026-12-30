@@ -130,7 +130,7 @@ compiled in, so the page works offline.
   `l10n_round4.py` / `l10n_round5.py` / `l10n_round6.py` / `l10n_round7.py` are the **only**
   source of strings;
   `core/tools/gen_l10n.py` merges them at build time and writes
-  `core/work/v35/res/values*/ffm_strings.xml` (28 languages plus the default English).
+  `core/work/v1341/res/values*/ffm_strings.xml` (28 languages plus the default English).
   Rounds 3 to 7 add keys on top of the first two tables, so a large data file does not have to be
   edited. `l10n_round5.py` adds no English key: it fills in the languages that previously covered
   only part of the keys. `l10n_round6.py` carries the keys of 0.1.2 (about pages, licence, exit

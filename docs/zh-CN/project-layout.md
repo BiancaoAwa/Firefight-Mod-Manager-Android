@@ -25,7 +25,7 @@ Firefight-Mod-Manager-Android/
 | `core/stub/` | 编译期桩（`org/libsdl/app/SDLActivity.java`），不进包 | ✅ |
 | `core/assets/` | 随包发布的资源（示例模组 `Mod/`） | ✅ |
 | `core/tools/` | 全部脚本（PowerShell + Python）；`core/tools/test/` 是离线 JVM 用例 | ✅ |
-| `core/work/` | 反编译出来的游戏工作树（`work/v35/`） | ❌ 生成物，几百 MB |
+| `core/work/` | 反编译出来的游戏工作树（`work/v1341/`） | ❌ 生成物，几百 MB |
 | `core/build/` | javac/d8/apktool 中间产物 | ❌ |
 | `core/framework/` | apktool 框架文件 `1.apk`（可从 apktool jar 现取） | ❌ |
 | `core/backup/` | 被替换掉的旧 `MyGame.smali` 等备份 | ❌（可留作参考，但属于本地状态） |
@@ -38,7 +38,7 @@ Firefight-Mod-Manager-Android/
 
 ## 3. 为什么不把工作树放进仓库
 
-`core/work/v35/` 是从用户自备的交战 APK 反编译出来的（约 340 MB，含游戏自己的
+`core/work/v1341/` 是从用户自备的交战 APK 反编译出来的（约 340 MB，拷进 36 张地图后约 830 MB，含游戏自己的
 `res`、`lib/*.so`、`assets`），既大又不该由本项目分发。它由
 `core/tools/prepare_work.ps1` 在本地现场生成：
 

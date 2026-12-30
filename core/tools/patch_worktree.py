@@ -1,7 +1,8 @@
 """Patch a freshly decoded game tree: add the two manager activities to AndroidManifest.xml,
-ship the example mod under assets/Mod, remove the old MyGame.smali. Idempotent.
+keep jpg assets stored (apktool.yml), ship the example mod under assets/Mod, remove the old
+MyGame.smali. Idempotent.
 
-Usage: python patch_worktree.py -w <work/v35> -c <core>"""
+Usage: python patch_worktree.py -w <work/v1341> -c <core>"""
 import argparse
 import io
 import os
@@ -121,11 +122,30 @@ def drop_old_smali(core, work, dry):
         print("    - removed %s" % os.path.relpath(src, work).replace("\\", "/"))
     return "smali: backed up and deleted %d MyGame.smali (backup at core/backup/MyGame.smali.orig)" % len(hits)
 
+def patch_do_not_compress(work, dry):
+    """Keep jpg assets STORED: the 13.4.1 base APK has no jpg asset, so apktool.yml does not
+    list the extension, and every map tile would be deflated inside the APK."""
+    path = os.path.join(work, "apktool.yml")
+    if not os.path.isfile(path):
+        return "apktool.yml: not found, skipping"
+    lines = read(path).splitlines()
+    if "- jpg" in [l.strip() for l in lines]:
+        return "apktool.yml: jpg already in doNotCompress, skipping"
+    try:
+        at = lines.index("doNotCompress:")
+    except ValueError:
+        lines += ["doNotCompress:", "- jpg"]
+    else:
+        lines.insert(at + 1, "- jpg")
+    if not dry:
+        write(path, "\n".join(lines) + "\n")
+    return "apktool.yml: added jpg to doNotCompress (map tiles stay stored)"
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     core_default = os.path.dirname(here)
     ap = argparse.ArgumentParser()
-    ap.add_argument("-w", "--work", default=os.path.join(core_default, "work", "v35"))
+    ap.add_argument("-w", "--work", default=os.path.join(core_default, "work", "v1341"))
     ap.add_argument("-c", "--core", default=core_default)
     ap.add_argument("-n", "--dry-run", action="store_true")
     args = ap.parse_args()
@@ -134,6 +154,7 @@ def main():
     if not os.path.isdir(work):
         sys.exit("worktree does not exist: %s (run tools/prepare_work.ps1 first to decode)" % work)
     print("  - " + patch_manifest(work, args.dry_run))
+    print("  - " + patch_do_not_compress(work, args.dry_run))
     print("  - " + patch_assets(core, work, args.dry_run))
     print("  - " + drop_old_smali(core, work, args.dry_run))
     if args.dry_run:

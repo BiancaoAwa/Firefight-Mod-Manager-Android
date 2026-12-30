@@ -108,7 +108,7 @@ EXACTLY 整屏高」之后，内层布局拿到的是 UNSPECIFIED 高度，只�
 * 文案键统一前缀 `ffm_`，管理器界面用 `ffm_mm_*`。
 * `core/tools/l10n_data.py` / `l10n_extra.py` / `l10n_round3.py` / `l10n_round4.py` /
   `l10n_round5.py` / `l10n_round6.py` / `l10n_round7.py` 七份 Python 数据表是**唯一**文案源；
-  `core/tools/gen_l10n.py` 在构建时把它们合并，写出 `core/work/v35/res/values*/ffm_strings.xml`
+  `core/tools/gen_l10n.py` 在构建时把它们合并，写出 `core/work/v1341/res/values*/ffm_strings.xml`
   （28 个语种 + 默认英文）。第 3 到第 7 轮只在前两份表之上追加键，避免改动大文件；
   `l10n_round5.py` 不含英文键，只补齐此前只有部分译文的语种；`l10n_round6.py` 是 0.1.2 的文案
   （关于页、许可证、退出对话框）；`l10n_round7.py` 是 0.1.4 的文案（导入错误码 `mm_err_*`、警告码

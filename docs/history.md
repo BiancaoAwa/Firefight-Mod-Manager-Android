@@ -509,6 +509,37 @@ keys with 89 referenced by Java all covered; `PureTest` 35 and `ModPackTest` 457
 
 ---
 
+## Round 17: Firefight 13.4.1 base + PC maps + manager (full package)
+
+**Request**: the Downloads folder has a new game version; pack the computer's maps and make a
+full install package.
+
+**What changed**:
+
+* Input is the new `Sean's 13.4.1.APK` (base package, `versionCode 13410`, 3 dex, 203 MB):
+  its `assets/` has no `Maps`, so the game stops at "The map package: ASTM can't be found".
+* `prepare_work.ps1`: new optional `-MapsDir` copies the map folders of the PC (Steam)
+  Firefight install (13.4.1.0, 36 maps, 1137 files, 492.7 MB) into `assets/Maps/`.
+* `patch_worktree.py`: adds `jpg` to `doNotCompress` in `apktool.yml` when missing — the
+  base APK has no jpg asset, so apktool would otherwise deflate the 993 map tiles.
+* The scripts now point at the new worktree `core/work/v1341` and the 13.4.1 artifact name
+  (`common.ps1`, `gen_l10n.py`, `patch_worktree.py`, `prepare_work.ps1`, `build.ps1`,
+  `verify_apk.ps1`, `smoke_test.ps1`). The first build run was stopped because
+  `gen_l10n.py` still wrote into `work/v35`; it would have shipped a package without any
+  `ffm_*` strings.
+
+**Result**: 74 class files, `classes4.dex` 132100 bytes; `build.ps1` -> `BUILD OK`;
+`verify_apk.ps1` -> `RESULT: PASS` (G2..G9 all 0, 239 `ffm_` resource entries, package
+`com.windowsgames.firefight`, `versionCode 13410`, `versionName 13.4.1`); artifact
+`out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk` (592,862,691 bytes, 565.4 MB), signed with
+the repository testkey.
+* All 8015 non-resource entries of the base APK are byte-identical; the 1137 map files equal
+  the PC source (0 mismatches; 1065 images stored, the 36 `.dat` and 36 `.txt` deflated);
+  the 24 `.so` entries are still stored; `assets/Mod/` holds the 3 sample files.
+* Not installed on a device; static gates only.
+
+---
+
 ## Traps hit (quick reference)
 
 | Trap | Lesson |

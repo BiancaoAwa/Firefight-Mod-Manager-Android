@@ -45,7 +45,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph IN["Inputs (not tracked)"]
-        APK0["Firefight game APK 13.2.0"]
+        APK0["Firefight game APK 13.4.1"]
         FW["core/framework/1.apk<br/>apktool framework file"]
     end
     subgraph SRC2["Sources (tracked)"]
@@ -59,12 +59,12 @@ flowchart LR
         B4 --> B5["inject_dex.py"]
         B5 --> B6["zipalign + apksigner"]
     end
-    APK0 -->|"prepare_work.ps1"| WT[("core/work/v35/<br/>decoded worktree, patched")]
+    APK0 -->|"prepare_work.ps1"| WT[("core/work/v1341/<br/>decoded worktree, patched")]
     FW --> WT
     PY --> B2
     TBL --> B1
     WT --> B4
-    B1 --> RES1[("core/work/v35/res/values*/ffm_strings.xml")]
+    B1 --> RES1[("core/work/v1341/res/values*/ffm_strings.xml")]
     B2 --> RES2[("core/build/classes, mgr.jar")]
     B3 --> RES3[("core/build/dex/classes.dex")]
     RES2 --> B3
@@ -73,7 +73,7 @@ flowchart LR
     RES4 --> B5
     B5 --> RES5[("core/build/aligned.apk")]
     RES5 --> B6
-    B6 --> OUT[("out/Firefight-Mod-Manager-13.2.0-mgr0.1.4.apk<br/>signed, not tracked")]
+    B6 --> OUT[("out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk<br/>signed, not tracked")]
     WT -.-> LOGS[("core/logs/, core/backup/")]
     KS --> B6
 ```
