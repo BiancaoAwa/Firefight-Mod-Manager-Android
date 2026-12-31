@@ -63,6 +63,16 @@ public final class L10n {
     private static Context overrideCtx;
     private static String goodPkg;
 
+    /**
+     * Resolved resource ids by string name, and resolved strings by key for the current
+     * language. Every label used to run getIdentifier again on each lookup, and the list rows
+     * and tabs look up the same keys on every rebuild.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> idCache =
+            new java.util.concurrent.ConcurrentHashMap<String, Integer>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> strCache =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+
     private L10n() {
     }
 
@@ -77,6 +87,7 @@ public final class L10n {
                 overrideTag = "";
             }
             applyOverride(c);
+            strCache.clear();
         } catch (Throwable ignored) {
         }
     }
@@ -88,6 +99,7 @@ public final class L10n {
     public static void set(Context c, String tag) {
         overrideTag = tag == null ? "" : tag;
         overrideCtx = null;
+        strCache.clear();
         if (c == null) {
             return;
         }
@@ -105,12 +117,22 @@ public final class L10n {
             return;
         }
         try {
-            Configuration cfg = new Configuration(c.getResources().getConfiguration());
+            // Never keep an Activity-bound configuration context in this static cache.
+            Context base = c.getApplicationContext();
+            if (base == null) {
+                base = c;
+            }
+            Configuration cfg = new Configuration(base.getResources().getConfiguration());
             cfg.setLocale(toLocale(overrideTag));
-            overrideCtx = c.createConfigurationContext(cfg);
+            overrideCtx = base.createConfigurationContext(cfg);
         } catch (Throwable t) {
             overrideCtx = null;
         }
+    }
+
+    /** Locale used for language-sensitive casing in the UI (chosen language or system). */
+    public static Locale activeLocale() {
+        return toLocale(tag());
     }
 
     public static Locale toLocale(String tag) {
@@ -132,12 +154,21 @@ public final class L10n {
         if (c == null) {
             return fallback;
         }
+        if (key != null) {
+            String hit = strCache.get(key);
+            if (hit != null) {
+                return hit;
+            }
+        }
         String s = pick(overrideCtx, c, key);
         if (s == null) {
             s = pick(c, c, key);
         }
         if (s == null) {
             s = pick(c.getApplicationContext(), c, key);
+        }
+        if (s != null && key != null) {
+            strCache.put(key, s);
         }
         return s == null ? fallback : s;
     }
@@ -162,22 +193,29 @@ public final class L10n {
     }
 
     private static int lookup(Resources r, String name, Context c) {
+        Integer hit = idCache.get(name);
+        if (hit != null) {
+            return hit.intValue();
+        }
+        int id = 0;
         if (goodPkg != null) {
-            int id = id(r, name, goodPkg);
-            if (id != 0) {
-                return id;
-            }
-            goodPkg = null;
-        }
-        String[] candidates = {pkgOf(c), RES_PKG, null};
-        for (int i = 0; i < candidates.length; i++) {
-            int id = id(r, name, candidates[i]);
-            if (id != 0) {
-                goodPkg = candidates[i];
-                return id;
+            id = id(r, name, goodPkg);
+            if (id == 0) {
+                goodPkg = null;
             }
         }
-        return 0;
+        if (id == 0) {
+            String[] candidates = {pkgOf(c), RES_PKG, null};
+            for (int i = 0; i < candidates.length; i++) {
+                id = id(r, name, candidates[i]);
+                if (id != 0) {
+                    goodPkg = candidates[i];
+                    break;
+                }
+            }
+        }
+        idCache.put(name, Integer.valueOf(id));
+        return id;
     }
 
     private static int id(Resources r, String name, String pkg) {

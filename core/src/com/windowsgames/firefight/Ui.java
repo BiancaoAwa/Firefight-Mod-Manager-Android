@@ -1,27 +1,33 @@
 package com.windowsgames.firefight;
 
 import android.content.Context;
-import android.content.res.Configuration;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.text.InputType;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
+import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.File;
 
 /**
- * Widget factory used to build every manager view in code; no XML layout is added to the game.
+ * Material Design 1.x widget factory. Every manager view is built in code (no XML layout is
+ * added to the game APK): rounded cards with a 1dp elevation, a 56dp coloured toolbar, flat
+ * accent buttons with ripple, round FAB, pill chips and the circular icon badge of list rows.
  */
-
 final class Ui {
 
     private Ui() {
@@ -31,65 +37,48 @@ final class Ui {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    /**
-     * Palette for one mode: background, card, primary text, secondary text, accent.
-     * The manager is grey and white unless the system is in night mode.
-     */
-    static int[] palette(boolean night) {
-        if (night) {
-            return new int[]{0xFF101214, 0xFF1C2024, 0xFFECEFF1, 0xFF9AA0A6, 0xFF4C9BE8};
-        }
-        return new int[]{0xFFF2F3F5, 0xFFFFFFFF, 0xFF1F2328, 0xFF6B7280, 0xFF4B5563};
+    static Theme theme(Context c) {
+        return Theme.of(c);
     }
 
-    /** True when the system asks for the night mode. */
-    static boolean night(Context c) {
-        try {
-            int mode = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            return mode == Configuration.UI_MODE_NIGHT_YES;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    static int bg(Context c) {
-        return palette(night(c))[0];
-    }
-
-    static int cardColor(Context c) {
-        return palette(night(c))[1];
-    }
-
-    static int primary(Context c) {
-        return palette(night(c))[2];
-    }
-
-    static int secondary(Context c) {
-        return palette(night(c))[3];
-    }
-
-    static int accent(Context c) {
-        return palette(night(c))[4];
-    }
-
-    private static int faded(Context c, int alpha) {
-        return (secondary(c) & 0x00FFFFFF) | (alpha << 24);
-    }
-
-    static GradientDrawable cardBg(Context c) {
+    static GradientDrawable rounded(int color, float radiusPx) {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(c, 10));
-        g.setColor(cardColor(c));
-        g.setStroke(Math.max(1, dp(c, 1)), faded(c, 0x33));
+        g.setCornerRadius(radiusPx);
+        g.setColor(color);
         return g;
     }
 
-    /** Card background with an accent border, used to mark the row a jump landed on. */
-    static GradientDrawable cardBgMarked(Context c) {
-        GradientDrawable g = cardBg(c);
-        g.setStroke(Math.max(1, dp(c, 2)), accent(c));
+    static GradientDrawable oval(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
         return g;
+    }
+
+    static GradientDrawable outline(int color, int strokeColor, float radiusPx) {
+        GradientDrawable g = rounded(color, radiusPx);
+        g.setStroke(Math.max(1, Math.round(radiusPx / 4f)), strokeColor);
+        return g;
+    }
+
+    static Drawable ripple(Context c, Drawable content) {
+        try {
+            return new RippleDrawable(ColorStateList.valueOf(theme(c).ripple), content, null);
+        } catch (Throwable t) {
+            return content;
+        }
+    }
+
+    /** Ripple bounded to an oval of the view bounds (icon buttons). */
+    static Drawable ovalRipple(Context c, int color) {
+        GradientDrawable bg = oval(color);
+        try {
+            GradientDrawable mask = oval(0xFFFFFFFF);
+            return new RippleDrawable(ColorStateList.valueOf(theme(c).ripple), bg, mask);
+        } catch (Throwable t) {
+            return bg;
+        }
     }
 
     static LinearLayout column(Context c) {
@@ -105,16 +94,33 @@ final class Ui {
         return l;
     }
 
+    /** Rounded card surface with 1dp elevation and ripple feedback. */
     static LinearLayout card(Context c) {
+        Theme th = theme(c);
         LinearLayout l = column(c);
-        l.setBackground(cardBg(c));
-        int p = dp(c, 10);
-        l.setPadding(p, p, p, p);
+        l.setBackground(ripple(c, rounded(th.card, dp(c, 2))));
+        l.setElevation(dp(c, 1));
+        l.setClickable(true);
         return l;
     }
 
-    static void pad(View v, Context c, float l, float t, float r, float b) {
-        v.setPadding(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
+    /** Card without click feedback (static content). */
+    static LinearLayout panel(Context c) {
+        Theme th = theme(c);
+        LinearLayout l = column(c);
+        l.setBackground(rounded(th.card, dp(c, 2)));
+        l.setElevation(dp(c, 1));
+        return l;
+    }
+
+    /** Layout params for a card in the scrolling column: 8dp side margin, 4dp vertical gap. */
+    static LinearLayout.LayoutParams cardLp(Context c) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        int h = dp(c, 8);
+        int v = dp(c, 3);
+        lp.setMargins(h, v, h, v);
+        return lp;
     }
 
     static LinearLayout.LayoutParams fill() {
@@ -124,6 +130,10 @@ final class Ui {
 
     static LinearLayout.LayoutParams weight(float w) {
         return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w);
+    }
+
+    static void pad(View v, Context c, float l, float t, float r, float b) {
+        v.setPadding(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
     }
 
     static TextView text(Context c, String s, float sp, int color, boolean bold) {
@@ -139,64 +149,147 @@ final class Ui {
     }
 
     static TextView title(Context c, String s) {
-        return text(c, s, 20f, primary(c), true);
-    }
-
-    static TextView subtitle(Context c, String s) {
-        return text(c, s, 13f, secondary(c), false);
-    }
-
-    static TextView body(Context c, String s) {
-        return text(c, s, 15f, primary(c), false);
+        return text(c, s, 20f, theme(c).textPrimary, true);
     }
 
     static TextView strong(Context c, String s) {
-        return text(c, s, 16f, primary(c), true);
+        return text(c, s, 16f, theme(c).textPrimary, true);
+    }
+
+    static TextView body(Context c, String s) {
+        return text(c, s, 15f, theme(c).textPrimary, false);
+    }
+
+    static TextView subtitle(Context c, String s) {
+        return text(c, s, 13f, theme(c).textSecondary, false);
     }
 
     static TextView small(Context c, String s) {
-        return text(c, s, 12f, secondary(c), false);
+        return text(c, s, 12f, theme(c).textSecondary, false);
     }
 
-    static Button button(Context c, String s) {
-        Button b = new Button(c);
-        b.setText(s == null ? "" : s);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        // The manager paints its own surfaces, so buttons do not rely on the game theme.
-        b.setTextColor(primary(c));
-        b.setBackground(cardBg(c));
+    /** Upper-case using the selected UI language, not the raw system locale (Turkish i). */
+    static String caps(String s) {
+        return s == null ? "" : s.toUpperCase(L10n.activeLocale());
+    }
+
+    /** Small orange section label above grouped cards (Material 1.x subheader). */
+    static TextView sectionHeader(Context c, String s) {
+        TextView v = text(c, caps(s), 12f, theme(c).primaryDark, true);
+        v.setLetterSpacing(0.06f);
+        v.setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 4));
+        return v;
+    }
+
+    /** Flat accent text button (48dp tall, uppercase, ripple). */
+    static TextView flatButton(Context c, String label) {
+        Theme th = theme(c);
+        TextView b = text(c, caps(label), 14f, th.accent, true);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(c, 48));
+        b.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12));
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setBackground(ripple(c, rounded(0x00000000, dp(c, 2))));
         return b;
     }
 
-    static Button tabButton(Context c, String s) {
-        Button b = button(c, s);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(dp(c, 2), dp(c, 4), dp(c, 2), dp(c, 4));
+    /** Toolbar surface: 56dp tall, primary-dark fill, 4dp elevation. */
+    static LinearLayout toolbar(Context c) {
+        Theme th = theme(c);
+        LinearLayout bar = row(c);
+        bar.setBackgroundColor(th.toolbar);
+        bar.setElevation(dp(c, 4));
+        bar.setPadding(dp(c, 4), 0, dp(c, 4), 0);
+        return bar;
+    }
+
+    /** 48dp round touch target holding a 24dp glyph, for the toolbar. */
+    static ImageButton iconButton(Context c, String icon, int color, float iconDp, int bgColor) {
+        ImageButton b = new ImageButton(c);
+        b.setImageDrawable(MdIcons.icon(c, icon, color, iconDp));
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        b.setBackground(ovalRipple(c, bgColor));
         return b;
     }
 
-    static Button action(Context c, String s) {
-        Button b = button(c, s);
-        b.setTextColor(accent(c));
+    /** Toolbar icon: 48dp touch target, transparent background with oval ripple. */
+    static ImageButton barIcon(Context c, String icon, String desc) {
+        ImageButton b = new ImageButton(c);
+        b.setImageDrawable(MdIcons.icon(c, icon, theme(c).toolbarText, 24f));
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        b.setBackground(ovalRipple(c, 0x00000000));
+        b.setContentDescription(desc);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(c, 48), dp(c, 48));
+        b.setLayoutParams(lp);
         return b;
     }
 
-    static Button headerAction(Context c, String s) {
-        Button b = action(c, s);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setMinimumHeight(0);
-        b.setPadding(dp(c, 8), dp(c, 2), dp(c, 8), dp(c, 2));
-        return b;
+    /** Round FAB with a 24dp glyph. */
+    static ImageButton fab(Context c, String icon) {
+        Theme th = theme(c);
+        ImageButton f = new ImageButton(c);
+        f.setImageDrawable(MdIcons.icon(c, icon, th.fabIcon, 24f));
+        f.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        f.setBackground(ripple(c, oval(th.fab)));
+        f.setElevation(dp(c, 6));
+        return f;
+    }
+
+    /** 40dp circular icon badge shown at the start of a list row. */
+    static ImageView badge(Context c, String icon) {
+        Theme th = theme(c);
+        ImageView v = new ImageView(c);
+        v.setImageDrawable(MdIcons.icon(c, icon, th.iconFg, 22f));
+        v.setBackground(oval(th.iconBg));
+        v.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        return v;
+    }
+
+    /** Pill chip: okay (teal), attention (orange) or missing (red). */
+    static TextView chip(Context c, String text, int kind) {
+        Theme th = theme(c);
+        int bg;
+        int fg;
+        if (kind == 0) {
+            bg = th.chipOkBg;
+            fg = th.chipOkText;
+        } else if (kind == 2) {
+            bg = th.chipMissingBg;
+            fg = th.chipMissingText;
+        } else {
+            bg = th.chipBg;
+            fg = th.chipText;
+        }
+        TextView v = text(c, text, 11f, fg, true);
+        v.setBackground(rounded(bg, dp(c, 9)));
+        v.setPadding(dp(c, 8), dp(c, 3), dp(c, 8), dp(c, 3));
+        v.setSingleLine(true);
+        return v;
+    }
+
+    /** Material switch tinted with the theme accent. */
+    static Switch switchFor(Context c, boolean checked) {
+        Theme th = theme(c);
+        Switch sw = new Switch(c);
+        sw.setChecked(checked);
+        ColorStateList thumb = new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{th.accent, th.switchThumbOff});
+        ColorStateList track = new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{th.switchTrackOn, th.switchTrackOff});
+        try {
+            sw.setThumbTintList(thumb);
+            sw.setTrackTintList(track);
+        } catch (Throwable ignored) {
+        }
+        return sw;
     }
 
     static View divider(Context c) {
         View v = new View(c);
-        v.setBackgroundColor(faded(c, 0x33));
+        v.setBackgroundColor(theme(c).divider);
         v.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(c, 1))));
         return v;
@@ -209,47 +302,110 @@ final class Ui {
         return v;
     }
 
-    static EditText searchBox(Context c, String hint) {
-        EditText e = new EditText(c);
-        e.setSingleLine(true);
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        e.setHint(hint == null ? "" : hint);
-        e.setHintTextColor(secondary(c));
-        e.setTextColor(primary(c));
-        e.setInputType(InputType.TYPE_CLASS_TEXT);
-        e.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
-        e.setBackground(cardBg(c));
-        return e;
+    /** Holder of the Material search field: leading glyph, underline-less input, clear button. */
+    static final class SearchBar {
+        LinearLayout view;
+        EditText input;
+        ImageButton clear;
     }
 
-    /** Compact button for row arrows and numbering. Tall enough for a comfortable tap. */
-    static Button mini(Context c, String s) {
-        Button b = action(c, s);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        b.setMinWidth(dp(c, 44));
-        b.setMinimumWidth(dp(c, 44));
-        b.setMinHeight(dp(c, 38));
-        b.setMinimumHeight(dp(c, 38));
-        b.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
-        return b;
+    static SearchBar searchBar(Context c, String hint) {
+        Theme th = theme(c);
+        SearchBar sb = new SearchBar();
+        LinearLayout box = row(c);
+        box.setBackground(rounded(th.card, dp(c, 2)));
+        box.setElevation(dp(c, 1));
+        int h = dp(c, 6);
+        box.setPadding(dp(c, 12), h, dp(c, 4), h);
+
+        ImageView lead = new ImageView(c);
+        lead.setImageDrawable(MdIcons.icon(c, MdIcons.SEARCH, th.textSecondary, 20f));
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(c, 20), dp(c, 20));
+        llp.rightMargin = dp(c, 8);
+        box.addView(lead, llp);
+
+        EditText e = new EditText(c);
+        e.setSingleLine(true);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        e.setHint(hint == null ? "" : hint);
+        e.setHintTextColor(th.textSecondary);
+        e.setTextColor(th.textPrimary);
+        e.setInputType(InputType.TYPE_CLASS_TEXT);
+        e.setBackground(null);
+        e.setPadding(0, dp(c, 8), 0, dp(c, 8));
+        box.addView(e, weight(1));
+
+        ImageButton clear = new ImageButton(c);
+        clear.setImageDrawable(MdIcons.icon(c, MdIcons.CLOSE, th.textSecondary, 18f));
+        clear.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        clear.setBackground(ovalRipple(c, 0x00000000));
+        clear.setVisibility(View.GONE);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(c, 40), dp(c, 40));
+        box.addView(clear, clp);
+
+        sb.view = box;
+        sb.input = e;
+        sb.clear = clear;
+        return sb;
     }
 
     /** Square preview of an image file; an empty frame when the file cannot be decoded. */
     static ImageView thumb(Context c, File f, float sizeDp) {
+        Theme th = theme(c);
         ImageView v = new ImageView(c);
         int px = dp(c, sizeDp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px, px);
-        lp.rightMargin = dp(c, 8);
+        lp.rightMargin = dp(c, 10);
         v.setLayoutParams(lp);
         v.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        v.setBackground(cardBg(c));
+        v.setBackground(rounded(th.thumbBg, dp(c, 2)));
+        v.setClipToOutline(true);
         if (f != null) {
-            Bitmap bm = decode(f, px);
+            Bitmap bm = cached(f, px);
             if (bm != null) {
                 v.setImageBitmap(bm);
             }
         }
         return v;
+    }
+
+    /**
+     * Decoded previews by path, file stamp and size. The map list is rebuilt on every keystroke
+     * and tab switch; without this each row decoded its image again on the UI thread.
+     */
+    private static final int THUMB_CACHE_BYTES = 4 * 1024 * 1024;
+    private static LruCache<String, Bitmap> thumbCache;
+
+    private static LruCache<String, Bitmap> thumbs() {
+        if (thumbCache == null) {
+            thumbCache = new LruCache<String, Bitmap>(THUMB_CACHE_BYTES) {
+                protected int sizeOf(String key, Bitmap value) {
+                    return value == null ? 0 : value.getByteCount();
+                }
+            };
+        }
+        return thumbCache;
+    }
+
+    private static Bitmap cached(File f, int px) {
+        String key = null;
+        try {
+            key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length() + "|" + px;
+            Bitmap hit = thumbs().get(key);
+            if (hit != null) {
+                return hit;
+            }
+        } catch (Throwable t) {
+            key = null;
+        }
+        Bitmap bm = decode(f, px);
+        if (bm != null && key != null) {
+            try {
+                thumbs().put(key, bm);
+            } catch (Throwable ignored) {
+            }
+        }
+        return bm;
     }
 
     private static Bitmap decode(File f, int want) {
@@ -267,6 +423,14 @@ final class Ui {
             return BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** Sets margins on an existing layout params object. */
+    static void margins(View v, Context c, float l, float t, float r, float b) {
+        ViewGroup.LayoutParams p = v.getLayoutParams();
+        if (p instanceof ViewGroup.MarginLayoutParams) {
+            ((ViewGroup.MarginLayoutParams) p).setMargins(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
         }
     }
 }

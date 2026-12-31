@@ -33,6 +33,9 @@ final class Toml {
     private Toml() {
     }
 
+    /** Maximum nesting of arrays / inline tables; deeper input is rejected without recursing. */
+    private static final int MAX_DEPTH = 64;
+
     static Map<String, Object> parse(String text) {
         if (text == null) {
             return null;
@@ -40,6 +43,8 @@ final class Toml {
         try {
             return new Parser(text).document();
         } catch (RuntimeException e) {
+            return null;
+        } catch (StackOverflowError e) {
             return null;
         }
     }
@@ -78,7 +83,7 @@ final class Toml {
                     skipInlineSpace();
                     expect('=');
                     skipInlineSpace();
-                    Object v = value();
+                    Object v = value(0);
                     endOfLine();
                     put(cur, path, v);
                 }
@@ -182,7 +187,7 @@ final class Toml {
             return s.substring(from, i);
         }
 
-        private Object value() {
+        private Object value(int depth) {
             if (i >= n) {
                 throw new IllegalArgumentException("value expected");
             }
@@ -200,10 +205,10 @@ final class Toml {
                 return literalString();
             }
             if (c == '[') {
-                return array();
+                return array(depth + 1);
             }
             if (c == '{') {
-                return inlineTable();
+                return inlineTable(depth + 1);
             }
             return scalar();
         }
@@ -587,7 +592,10 @@ final class Toml {
             return run;
         }
 
-        private List<Object> array() {
+        private List<Object> array(int depth) {
+            if (depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("nesting too deep");
+            }
             expect('[');
             List<Object> out = new ArrayList<Object>();
             while (true) {
@@ -596,7 +604,7 @@ final class Toml {
                     i++;
                     return out;
                 }
-                out.add(value());
+                out.add(value(depth));
                 skipBlank();
                 if (i < n && s.charAt(i) == ',') {
                     i++;
@@ -610,7 +618,10 @@ final class Toml {
             }
         }
 
-        private Map<String, Object> inlineTable() {
+        private Map<String, Object> inlineTable(int depth) {
+            if (depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("nesting too deep");
+            }
             expect('{');
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             skipInlineSpace();
@@ -624,7 +635,7 @@ final class Toml {
                 skipInlineSpace();
                 expect('=');
                 skipInlineSpace();
-                put(out, path, value());
+                put(out, path, value(depth));
                 skipInlineSpace();
                 if (i < n && s.charAt(i) == ',') {
                     i++;

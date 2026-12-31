@@ -10,17 +10,11 @@ flowchart LR
         direction TB
         ROOT["README.md / README.zh-CN.md<br/>CHANGELOG.md / LICENSE / .gitignore"]
         subgraph SRC["core/src/com/windowsgames/firefight/"]
-            S1["MyGame.java<br/>启动 Activity"]
-            S2["ModManagerActivity.java<br/>主界面、页签、详情页与文档页"]
-            S3["ModImportActivity.java<br/>接收 VIEW/SEND"]
-            S4["ModImporter.java<br/>模组文件、元数据、.ffm-pack"]
-            S5["ModPack.java<br/>模组包规范 0.1.0 读取"]
-            S6["Toml.java<br/>元数据解析"]
-            S7["MapImporter.java<br/>自定义地图、两种顺序"]
-            S8["Ui.java / L10n.java / LogStore.java / Perms.java"]
-        end
-        subgraph STUB["core/stub/"]
-            ST["org/libsdl/app/SDLActivity.java<br/>只用于编译的桩"]
+            S1["ModGateActivity.java / Takeover.java / Sandbox.java / Perms.java<br/>启动闸门、接管判定与平台辅助"]
+            S2["ModManagerActivity.java / ModImportActivity.java<br/>主界面与 VIEW/SEND 接收"]
+            S3["ModImporter.java / ModPack.java / ArchiveSource.java / BundleReader.java<br/>模组库与模组包规范 0.2.0 读取"]
+            S4["Toml.java / ModDeps.java / MapImporter.java<br/>元数据解析、前置依赖与自定义地图"]
+            S5["Ui.java / Theme.java / MdIcons.java / L10n.java / LogStore.java<br/>界面、配色、图标、本地化与日志"]
         end
         subgraph ASSETS["core/assets/Mod/"]
             A1["example-mod.zip / sample-dir/"]
@@ -28,9 +22,9 @@ flowchart LR
         subgraph TOOLS["core/tools/"]
             T1["prepare_work.ps1 / patch_worktree.py"]
             T2["build.ps1 / common.ps1"]
-            T3["gen_l10n.py + l10n_data.py、l10n_extra.py、l10n_round3..7.py"]
+            T3["gen_l10n.py + l10n_data.py、l10n_extra.py、l10n_round3..10.py"]
             T4["inject_dex.py / verify_apk.ps1 / verify_apk.py / smoke_test.ps1"]
-            T5["core/tools/test/<br/>PureTest.java、ModPackTest.java、run.ps1"]
+            T5["core/tools/test/<br/>PureTest.java、ModPackTest.java、TakeoverTest.java、run.ps1"]
         end
         subgraph DOCS["docs/"]
             D1["architecture.md / mod-format.md / build.md / deploy.md<br/>deploy-mt-mcp.md / project-layout.md / history.md / flow.md"]
@@ -49,7 +43,7 @@ flowchart LR
         FW["core/framework/1.apk<br/>apktool 框架文件"]
     end
     subgraph SRC2["源码（进版本库）"]
-        PY["core/src + core/stub"]
+        PY["core/src"]
         TBL["文案表"]
     end
     subgraph STEP["core/tools/build.ps1"]
@@ -73,7 +67,7 @@ flowchart LR
     RES4 --> B5
     B5 --> RES5[("core/build/aligned.apk")]
     RES5 --> B6
-    B6 --> OUT[("out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk<br/>已签名，不进版本库")]
+    B6 --> OUT[("out/Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk<br/>已签名，不进版本库")]
     WT -.-> LOGS[("core/logs/、core/backup/")]
     KS --> B6
 ```
@@ -91,18 +85,16 @@ pwsh -NoProfile -File core/tools/test/run.ps1
 ```mermaid
 flowchart TB
     subgraph TODO["TODO"]
-        T1["l10n_round6.py / l10n_round7.py<br/>译文由自动流程生成，未经母语者校对"]
+        T1["l10n_round6.py .. l10n_round10.py<br/>译文由自动流程生成，未经母语者校对"]
         T2["ModImporter.readMeta<br/>文件计数把 .ffm-meta 也算了进去"]
-        T3["bundle（一个归档多个模组）<br/>以 bundle 拒绝；bundle 格式未读取"]
-        T4["ModPack.inspect<br/>不提示游戏版本超出 game_version，未实现 7.2 语言挑选"]
-        T5["core/assets/Mod/<br/>示例是原版游戏的 mod.json 示例，不是规范包"]
+        T3["ModPack.listDocs<br/>文档列表不按规范 7.2 节的语言顺序挑选"]
+        T4["core/assets/Mod/<br/>示例是原版游戏的 mod.json 示例，不是规范包"]
     end
 ```
 
 | 项 | 位置 | 影响范围 |
 | --- | --- | --- |
-| 自动生成的译文 | `core/tools/l10n_round6.py`、`l10n_round7.py` | 关于页、许可证、退出对话框、导入错误与警告的措辞在部分语种可能不地道；第 7 轮新增的 11 个键只有 10 个主语种有译文（其余回落英文） |
+| 自动生成的译文 | `core/tools/l10n_round6.py` .. `l10n_round10.py` | 关于页、许可证、退出对话框、导入错误与警告的措辞在部分语种可能不地道；十个主语种最后一次全量补齐之后新增的键在其他语种回落英文 |
 | 文件计数含元数据文件 | `ModImporter.readMeta` | 详情页的 `files` 字段把 `.ffm-meta` 也算了进去 |
-| 不读取 bundle | `ModPack.inspect`、`ModImporter.installPackage` | 一个归档里装多个模组时以 `bundle` 拒绝；独立的 bundle 格式未实现 |
-| 游戏版本范围与按语言选文档 | `ModPack.validate`、`ModPack.listDocs` | 正在运行的游戏版本超出 `game_version` 时不提示（规范 SHOULD）；文档列表 = 索引 + `DOCS/` 目录，不按 7.2 节的语言顺序挑选 |
+| 按语言选文档 | `ModPack.listDocs` | 文档列表 = 索引 + `DOCS/` 目录，不按 7.2 节的语言顺序挑选（运行中游戏版本超出 `game_version` 的提示只认声明的 `min` / `max`；bundle 由 `BundleReader` 读取） |
 | 内置示例不是规范包 | `core/assets/Mod/example-mod.zip`、`sample-dir/` | 原版游戏的示例（`mod.json`，没有 `mod.txt`），直接导入 zip 会以 `nomodtxt` 失败 |

@@ -81,6 +81,8 @@ public class ModPackTest {
         testInstallLegacy();
         testInstallFails();
         testDocs();
+        testSpec020();
+        testReviewRound2();
         System.out.println("checks passed: " + passed + ", failed: " + failed);
         if (failed > 0) {
             System.exit(1);
@@ -319,11 +321,18 @@ public class ModPackTest {
         ModPack.Package p = ModPack.inspect(zip("Mod/mod.txt", "x", "Mod/Data/a.txt", "a"));
         eq("top Mod/ root", "Mod/", p.payloadRoot);
         eq("top Mod/ legacy warn", "[meta_missing]", p.warnings.toString());
-        eq("top Mod/ legacy spec version default", "0.1.0", p.specVersion);
+        eq("top Mod/ legacy spec version default", "0.2.0", p.specVersion);
         eq("top Mod/ legacy spec flag", false, p.spec);
 
-        p = ModPack.inspect(zip("SomePack/mod.txt", "x", "SomePack/Data/a.txt", "a"));
-        eq("single folder root", "SomePack/", p.payloadRoot);
+        byte[] someZip = zip("SomePack/mod.txt", "x", "SomePack/Data/a.txt", "a");
+        p = ModPack.inspect(someZip);
+        eq("single folder root is a one-member bundle", "bundle", p.error);
+        ModPack.Classification someCl = ModPack.classify(someZip);
+        eq("single folder kind", ModPack.KIND_BUNDLE, someCl.kind);
+        eq("single folder member count", 1, someCl.members.size());
+        eq("single folder member dir", "SomePack", someCl.members.get(0).dir);
+        eq("single folder member legacy", true, someCl.members.get(0).legacy);
+        eq("single folder member payload root", "SomePack/", someCl.members.get(0).payloadRoot);
         p = ModPack.inspect(zip("a/b/c/mod.txt", "x"));
         eq("deep single folder root", "a/b/c/", p.payloadRoot);
         p = ModPack.inspect(zip("mod.txt", "x", "Data/a.txt", "a"));
@@ -340,28 +349,34 @@ public class ModPackTest {
         p = ModPack.inspect(zip("A/mod.txt", "x", "B/mod.txt", "y"));
         eq("two folders with mod.txt is a bundle", "bundle", p.error);
         p = ModPack.inspect(zip("mod.txt", "x", "Sub/mod.txt", "y"));
-        eq("root plus sub mod.txt is a bundle", "bundle", p.error);
+        eq("root mod.txt wins over a sub folder mod.txt", "", p.error);
+        eq("root mod.txt payload stays at the root", "", p.payloadRoot);
         p = ModPack.inspect(zip("A/mod.txt", "x", "B/deep/mod.txt", "y"));
         eq("two nested folders is a bundle", "bundle", p.error);
 
         p = ModPack.inspect(zip("Mod/mod.txt", "x", "Mod/Mod/Other.txt", "y"));
         eq("Mod/Mod/ inside payload rejected", "nestedmod", p.error);
-        p = ModPack.inspect(zip("Pack/mod.txt", "x", "Pack/Mod/mod.txt", "y"));
-        eq("nested mod folder inside payload root rejected", "nestedmod", p.error);
-        eq("nestedmod detail", "Pack/Mod/", p.detail);
+        ModPack.Classification nestedCl = ModPack.classify(zip("Pack/mod.txt", "x", "Pack/Mod/mod.txt", "y"));
+        eq("member with Mod/ beside a folder-root mod.txt is a conflict", ModPack.KIND_BUNDLE, nestedCl.kind);
+        eq("member conflict error", "conflict", nestedCl.members.get(0).error);
+        eq("member conflict detail", "Pack/mod.txt", nestedCl.members.get(0).detail);
         p = ModPack.inspect(zip("mod.txt", "x", "MOD/extra.txt", "y"));
         eq("top-level Mod/ wins over a root mod.txt: mod.txt must sit in Mod/", "nomodtxt", p.error);
         p = ModPack.inspect(zip("MOD/mod.txt", "x", "mod.txt", "y"));
-        eq("stray root mod.txt beside a Mod/ payload is a second mod directory", "bundle", p.error);
+        eq("stray root mod.txt beside a Mod/ payload is a conflict", "conflict", p.error);
+        eq("root conflict detail names the stray mod.txt", "mod.txt", p.detail);
         p = ModPack.inspect(zip("Mod/mod.txt", "x", "Mod/Docs/readme.txt", "y", "Mod/Mods/a.txt", "z"));
         eq("Mods/ is not Mod/", "", p.error);
 
         // system junk ignored when locating the payload
-        p = ModPack.inspect(zip("__MACOSX/Pack/._mod.txt", "x", "__MACOSX/Pack/mod.txt", "x",
+        byte[] junkZip = zip("__MACOSX/Pack/._mod.txt", "x", "__MACOSX/Pack/mod.txt", "x",
                 ".DS_Store", "x", "Thumbs.db", "x", "desktop.ini", "x", "Pack/._mod.txt", "x",
-                "Pack/mod.txt", "x", "Pack/Data/a.txt", "a"));
-        eq("junk does not make a bundle", "", p.error);
-        eq("junk does not shadow the payload root", "Pack/", p.payloadRoot);
+                "Pack/mod.txt", "x", "Pack/Data/a.txt", "a");
+        p = ModPack.inspect(junkZip);
+        ModPack.Classification junkCl = ModPack.classify(junkZip);
+        eq("junk does not add members", 1, junkCl.members.size());
+        eq("junk member dir", "Pack", junkCl.members.get(0).dir);
+        eq("junk does not shadow the payload root", "Pack/", junkCl.members.get(0).payloadRoot);
         eq("junk entry flagged", true, findEntry(p, "__MACOSX/Pack/mod.txt").junk);
         eq("._ file flagged through base name", true, findEntry(p, "Pack/._mod.txt").junk);
         eq("plain payload file not junk", false, findEntry(p, "Pack/mod.txt").junk);
@@ -369,9 +384,11 @@ public class ModPackTest {
         eq("mod.txt only inside junk is no payload", "nomodtxt", p.error);
 
         // extra top-level entries are ignored
-        p = ModPack.inspect(zip("Pack/mod.txt", "x", "Other/readme.txt", "y", "loose.txt", "z"));
-        eq("extra top-level entries ignored", "", p.error);
-        eq("payload chosen among extras", "Pack/", p.payloadRoot);
+        byte[] extraZip = zip("Pack/mod.txt", "x", "Other/readme.txt", "y", "loose.txt", "z");
+        ModPack.Classification extraCl = ModPack.classify(extraZip);
+        eq("non-payload top folders are not members", 1, extraCl.members.size());
+        eq("payload chosen among extras", "Pack/", extraCl.members.get(0).payloadRoot);
+        eq("top-level loose files ignored", "", extraCl.members.get(0).error);
 
         // case of the Mod folder and mod.txt
         p = ModPack.inspect(zip("MOD/MOD.TXT", "x", "MOD/Data/a.txt", "a"));
@@ -380,8 +397,8 @@ public class ModPackTest {
         eq("mod.txt matched case-insensitively", "MOD/MOD.TXT", p.modTxt);
         p = ModPack.inspect(zip("Mod/mod.txt", "x", "MOD/other.txt", "y"));
         eq("exact Mod spelling preferred over variant", "Mod/", p.payloadRoot);
-        p = ModPack.inspect(zip("Pack/mod.txt", "x", "Pack/MOD.TXT", "y"));
-        eq("exact mod.txt spelling preferred in the same folder", "Pack/mod.txt", p.modTxt);
+        ModPack.Classification spellCl = ModPack.classify(zip("Pack/mod.txt", "x", "Pack/MOD.TXT", "y"));
+        eq("exact mod.txt spelling preferred in the same folder", "Pack/mod.txt", spellCl.members.get(0).modTxt);
 
         // metadata spelling and case
         p = ModPack.inspect(zip("mod_information.toml", MIN_META, "Mod/mod.txt", "x"));
@@ -432,8 +449,11 @@ public class ModPackTest {
         eq("missing spec_version defaults", "0.1.0", p.specVersion);
         eq("missing spec_version still ok", "", p.error);
         p = ModPack.inspect(zip("Mod_Information.toml", MIN_META.replace("0.1.0", "0.2.0"), "Mod/mod.txt", "x"));
+        eq("current spec_version 0.2.0 does not warn", "[]", p.warnings.toString());
+        eq("current spec_version kept", "0.2.0", p.specVersion);
+        p = ModPack.inspect(zip("Mod_Information.toml", MIN_META.replace("0.1.0", "0.2.1"), "Mod/mod.txt", "x"));
         eq("newer spec_version warns", "[spec_newer]", p.warnings.toString());
-        eq("newer spec_version kept", "0.2.0", p.specVersion);
+        eq("newer spec_version kept", "0.2.1", p.specVersion);
         eq("newer spec_version still ok", "", p.error);
         eq("spec_version 0.10.0 is newer than 0.1.0", "[spec_newer]",
                 ModPack.inspect(zip("Mod_Information.toml", MIN_META.replace("0.1.0", "0.10.0"), "Mod/mod.txt", "x"))
@@ -841,7 +861,7 @@ public class ModPackTest {
         ModImporter.ModEntry e = ModImporter.readMeta(dst);
         eq("legacy name from mod.txt", "Cool Mod", e.name);
         eq("legacy id accepted false", false, e.idAccepted);
-        eq("legacy spec version default", "0.1.0", e.specVersion);
+        eq("legacy spec version default", "0.2.0", e.specVersion);
         eq("legacy archive", "CoolPack.zip", e.archive);
         eq("legacy warnings", "meta_missing", e.warnings);
         eq("legacy type", "legacy", e.type);
@@ -867,11 +887,13 @@ public class ModPackTest {
         eq("legacy junk skipped", false, new File(dst3, ".DS_Store").exists() || new File(dst3, "__MACOSX").exists());
         eq("legacy real file kept", true, new File(dst3, "Data/x.txt").isFile());
 
-        // legacy with two mod.txt folders is a bundle now
+        // legacy with two mod.txt folders is installed as a two-member bundle
         File root4 = tmpDir("legacy4");
         r = ModImporter.installZip(new ByteArrayInputStream(zip("A/mod.txt", "x", "B/mod.txt", "y")), root4, "bundle.zip");
-        eq("multi-mod archive rejected as bundle", "fail:bundle", r);
-        eq("legacy bundle leaves library empty", 0, root4.listFiles().length);
+        eq("legacy bundle installs", "ok", r);
+        eq("legacy bundle member keys", "[bundle@A, bundle@B]", ModImporter.lastInstalledIds.toString());
+        eq("legacy bundle member A payload", true, new File(root4, "bundle@A/mod.txt").isFile());
+        eq("legacy bundle member B payload", true, new File(root4, "bundle@B/mod.txt").isFile());
 
         // archive without mod.txt is rejected (no longer installed as a loose mod)
         File root5 = tmpDir("legacy5");
@@ -888,7 +910,7 @@ public class ModPackTest {
         String r = ModImporter.installZip(new ByteArrayInputStream(zip(
                 "Mod_Information.toml", SPEC_META,
                 "A/mod.txt", "x", "B/mod.txt", "y")), root, "bundle.ffmod");
-        eq("bundle rejected", "fail:bundle", r);
+        eq("root metadata with two payload folders is ambiguous", "fail:nomodtxt", r);
         r = ModImporter.installZip(new ByteArrayInputStream(zip(
                 "Mod_Information.toml", MIN_META + "[[links]]\ntitle = \"t\"\n", "Mod/mod.txt", "x")), root, "link.ffmod");
         eq("link error rejected", "fail:linkerr", r);
@@ -1130,6 +1152,402 @@ public class ModPackTest {
     private static long le32At(byte[] b, int p) {
         return ((long) (b[p] & 0xFF)) | ((long) (b[p + 1] & 0xFF) << 8)
                 | ((long) (b[p + 2] & 0xFF) << 16) | ((long) (b[p + 3] & 0xFF) << 24);
+    }
+
+
+    // ---------------------------------------------------------------- 0.2.0: spec, bundles, limits
+
+    private static byte[] fakeBigZip(String[] names, long[] declared) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream cd = new ByteArrayOutputStream();
+        int[] lhos = new int[names.length];
+        try {
+            for (int i = 0; i < names.length; i++) {
+                byte[] nb = names[i].getBytes(UTF8);
+                lhos[i] = out.size();
+                le32(out, 0x04034b50L);
+                le16(out, 20);
+                le16(out, 0);
+                le16(out, 0);
+                le16(out, 0);
+                le16(out, 0);
+                le32(out, 0);
+                le32(out, 0);
+                le32(out, declared[i]);
+                le16(out, nb.length);
+                le16(out, 0);
+                out.write(nb);
+            }
+            int cdOff = out.size();
+            for (int i = 0; i < names.length; i++) {
+                byte[] nb = names[i].getBytes(UTF8);
+                le32(cd, 0x02014b50L);
+                le16(cd, 20);
+                le16(cd, 20);
+                le16(cd, 0);
+                le16(cd, 0);
+                le16(cd, 0);
+                le16(cd, 0);
+                le32(cd, 0);
+                le32(cd, 0);
+                le32(cd, declared[i]);
+                le16(cd, nb.length);
+                le16(cd, 0);
+                le16(cd, 0);
+                le16(cd, 0);
+                le16(cd, 0);
+                le32(cd, 0);
+                le32(cd, lhos[i]);
+                cd.write(nb);
+            }
+            byte[] c = cd.toByteArray();
+            out.write(c);
+            le32(out, 0x06054b50L);
+            le16(out, 0);
+            le16(out, 0);
+            le16(out, names.length);
+            le16(out, names.length);
+            le32(out, c.length);
+            le32(out, cdOff);
+            le16(out, 0);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return out.toByteArray();
+    }
+
+    private static String readAll(java.io.InputStream in) throws IOException {
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), "UTF-8");
+        } finally {
+            in.close();
+        }
+    }
+
+    private static ModPack.Entry findByName(List<ModPack.Entry> list, String name) {
+        for (int i = 0; i < list.size(); i++) {
+            if (name.equals(list.get(i).name)) {
+                return list.get(i);
+            }
+        }
+        return null;
+    }
+
+    private static void testSpec020() throws Exception {
+        // spec_version 0.2.0 is the current document version
+        ModPack.Package p = ModPack.inspect(zip("Mod_Information.toml", MIN_META.replace("0.1.0", "0.2.0"),
+                "Mod/mod.txt", "x"));
+        eq("0.2.0 metadata accepted clean", "", p.error);
+        eq("0.2.0 metadata no warnings", "[]", p.warnings.toString());
+
+        // requires: tokens accepted, invalid entries skipped with badreq, duplicates dropped
+        String reqMeta = top("requires = [\"base.pack\", \"util\", \"Bad Id\", 3, \"\", \"base.pack\"]\n");
+        p = ModPack.inspect(zip("Mod_Information.toml", reqMeta, "Mod/mod.txt", "x"));
+        eq("requires valid tokens kept", "[base.pack, util]", p.requires.toString());
+        eq("invalid requires warn badreq", "[badreq]", p.warnings.toString());
+        eq("requires warning still ok", "", p.error);
+        p = ModPack.inspect(zip("Mod_Information.toml", top("requires = \"base.pack\"\n"), "Mod/mod.txt", "x"));
+        eq("requires not an array is not fatal", "", p.error);
+        eq("requires not an array warns badreq", "[badreq]", p.warnings.toString());
+        eq("requires not an array ignored", "[]", p.requires.toString());
+
+        // conflict: Mod/ payload plus a stray mod.txt in its folder
+        p = ModPack.inspect(zip("Mod/mod.txt", "x", "mod.txt", "y"));
+        eq("Mod/ with stray mod.txt rejected as conflict", "conflict", p.error);
+        eq("conflict detail", "mod.txt", p.detail);
+
+        // entry count limit 4096
+        ZipBuilder zb = new ZipBuilder();
+        for (int i = 0; i < 4097; i++) {
+            zb.add("f" + i + ".txt", "x", 0, 0, 20, 0);
+        }
+        byte[] many = zb.build();
+        p = ModPack.inspect(many);
+        eq("over 4096 entries rejected", "toomany", p.error);
+
+        // single entry declared over 256 MiB
+        byte[] big = fakeBigZip(new String[] {"Mod/mod.txt", "Mod/big.bin"}, new long[] {11, 256L * 1024 * 1024 + 1});
+        p = ModPack.inspect(big);
+        eq("entry over 256 MiB rejected", "toobig", p.error);
+        eq("toobig detail names the entry", "Mod/big.bin", p.detail);
+
+        // three entries of 200 MiB each: total over 512 MiB
+        byte[] total = fakeBigZip(new String[] {"Mod/a.bin", "Mod/b.bin", "Mod/c.bin"},
+                new long[] {200L * 1024 * 1024, 200L * 1024 * 1024, 200L * 1024 * 1024});
+        p = ModPack.inspect(total);
+        eq("total over 512 MiB rejected", "toobig", p.error);
+
+        // expansion ratio over 100: declared 1 MiB in a few hundred bytes
+        byte[] ratio = fakeBigZip(new String[] {"Mod/mod.txt", "Mod/bomb.bin"}, new long[] {11, 1024L * 1024});
+        p = ModPack.inspect(ratio);
+        eq("expansion ratio over 100 rejected", "toobig", p.error);
+
+        // bundle of 33 members is rejected
+        ZipBuilder mb = new ZipBuilder();
+        for (int i = 0; i < 33; i++) {
+            mb.add(String.format("M%02d/mod.txt", i), "x", 0, 0, 20, 0);
+        }
+        ModPack.Classification cl = ModPack.classify(mb.build());
+        eq("over 32 bundle members rejected", "toomany", cl.error);
+        eq("over 32 bundle members kind reject", ModPack.KIND_REJECT, cl.kind);
+
+        // ArchiveSource: bytes and file backends agree
+        byte[] sample = specZip();
+        File dir = tmpDir("src020");
+        File f = new File(dir, "sample.ffmod");
+        FileOutputStream fos = new FileOutputStream(f);
+        fos.write(sample);
+        fos.close();
+        ArchiveSource byBytes = ArchiveSource.of(sample);
+        ArchiveSource byFile = ArchiveSource.of(f);
+        try {
+            ArchiveSource.Listing lb = byBytes.listing();
+            ArchiveSource.Listing lf = byFile.listing();
+            eq("bytes listing ok", true, lb.ok());
+            eq("file listing ok", true, lf.ok());
+            eq("file listing entry count", lb.entries.size(), lf.entries.size());
+            ModPack.Entry eb = findByName(lb.entries, "Mod/Data/a.txt");
+            ModPack.Entry ef = findByName(lf.entries, "Mod/Data/a.txt");
+            eq("file listing finds payload entry", true, ef != null);
+            eq("bytes entry content", "a", readAll(byBytes.open(eb)));
+            eq("file entry content", "a", readAll(byFile.open(ef)));
+            eq("file and bytes sha256 agree", byBytes.sha256Hex(), byFile.sha256Hex());
+            eq("sha256 is 64 hex chars", 64, byFile.sha256Hex().length());
+            eq("read cap returns bounded bytes", 1, byFile.read(ef, 64).length);
+        } finally {
+            byBytes.close();
+            byFile.close();
+        }
+
+        // bundle install: members sorted by dir, keys, report, bundle docs
+        File lib = tmpDir("bundle020");
+        byte[] bundleZip = zip(
+                "Beta/mod.txt", "<mod><name>Beta Mod</name></mod>",
+                "Beta/Data/b.txt", "b",
+                "Alpha/Mod_Information.toml", MIN_META.replace("name = \"Mini\"", "name = \"Alpha\""),
+                "Alpha/Mod/mod.txt", "<mod><name>Alpha Mod</name></mod>",
+                "README.md", "# Bundle\n",
+                "LICENSE", "MIT\n");
+        ModPack.Classification bcl = ModPack.classify(bundleZip);
+        eq("bundle kind", ModPack.KIND_BUNDLE, bcl.kind);
+        eq("bundle member count", 2, bcl.members.size());
+        eq("bundle members sorted", "Alpha,Beta", bcl.members.get(0).dir + "," + bcl.members.get(1).dir);
+        eq("bundle spec member not legacy", false, bcl.members.get(0).legacy);
+        eq("bundle legacy member", true, bcl.members.get(1).legacy);
+        ArchiveSource bsrc = ArchiveSource.of(bundleZip);
+        ModImporter.ImportOutcome out;
+        try {
+            out = ModImporter.installArchive(bsrc, lib, "AlphaPack.zip");
+        } finally {
+            bsrc.close();
+        }
+        eq("bundle outcome kind", "bundle", out.kind);
+        eq("bundle outcome ok", true, out.ok);
+        eq("bundle ok count", 1, out.okCount);
+        eq("bundle warn count (legacy meta_missing)", 1, out.warnCount);
+        eq("bundle reject count", 0, out.rejectCount);
+        eq("bundle report member count", 2, out.members.size());
+        eq("bundle report alpha key", "Alpha_AlphaPack@Alpha", out.members.get(0).key);
+        eq("bundle report alpha status", "ok", out.members.get(0).status);
+        eq("bundle report beta status", "warn", out.members.get(1).status);
+        eq("bundle report beta code", "meta_missing", out.members.get(1).code);
+        eq("bundle installed ids", "[Alpha_AlphaPack@Alpha, AlphaPack@Beta]", ModImporter.lastInstalledIds.toString());
+        eq("bundle last installed id", "AlphaPack@Beta", ModImporter.lastInstalledId);
+        eq("bundle legacy member payload", true, new File(lib, "AlphaPack@Beta/Data/b.txt").isFile());
+        eq("bundle spec member payload", true, new File(lib, "Alpha_AlphaPack@Alpha/mod.txt").isFile());
+        eq("bundle spec member pack files", true,
+                new File(lib, ".ffm-pack/Alpha_AlphaPack@Alpha/Mod_Information.toml").isFile());
+        ModImporter.ModEntry be = ModImporter.readMeta(new File(lib, "AlphaPack@Beta"));
+        eq("bundle member meta archive", "AlphaPack.zip", be.archive);
+        eq("bundle member meta bundle", "AlphaPack.zip", be.bundle);
+        eq("bundle member meta member dir", "Beta", be.bundleMember);
+        ArchiveSource hashSrc = ArchiveSource.of(bundleZip);
+        String hash8 = hashSrc.sha256Hex().substring(0, 8);
+        hashSrc.close();
+        File bdocs = new File(lib, ".ffm-pack/.bundle/AlphaPack_" + hash8);
+        eq("bundle readme stored", true, new File(bdocs, "README.md").isFile());
+        eq("bundle readme content", "# Bundle\n", readFile(new File(bdocs, "README.md")));
+        eq("bundle license stored", true, new File(bdocs, "LICENSE").isFile());
+
+        // bundle with duplicate ids: later member warns dup_id, both install
+        File lib2 = tmpDir("dup020");
+        byte[] dupZip = zip(
+                "A/Mod_Information.toml", top("id = \"same.id\"\n"), "A/Mod/mod.txt", "x",
+                "B/Mod_Information.toml", top("id = \"same.id\"\n"), "B/Mod/mod.txt", "y");
+        ArchiveSource dsrc = ArchiveSource.of(dupZip);
+        try {
+            out = ModImporter.installArchive(dsrc, lib2, "dup.zip");
+        } finally {
+            dsrc.close();
+        }
+        eq("dup id bundle ok", true, out.ok);
+        eq("dup id ok count", 1, out.okCount);
+        eq("dup id warn count", 1, out.warnCount);
+        eq("dup id first member clean", "ok", out.members.get(0).status);
+        eq("dup id second member warns", "warn", out.members.get(1).status);
+        eq("dup id second member code", "dup_id", out.members.get(1).code);
+        eq("dup id member keys", "[same.id@A, same.id@B]", ModImporter.lastInstalledIds.toString());
+        eq("dup id warning stored in meta", true,
+                ModImporter.readMeta(new File(lib2, "same.id@B")).warnings.indexOf("dup_id") >= 0);
+
+        // one rejected member does not block the others
+        File lib3 = tmpDir("iso020");
+        byte[] mixZip = zip(
+                "A/Mod_Information.toml", "name = \n", "A/Mod/mod.txt", "x",
+                "B/mod.txt", "<mod><name>B</name></mod>", "B/Data/x.txt", "x");
+        ArchiveSource msrc = ArchiveSource.of(mixZip);
+        try {
+            out = ModImporter.installArchive(msrc, lib3, "RejectOne.zip");
+        } finally {
+            msrc.close();
+        }
+        eq("mixed bundle ok", true, out.ok);
+        eq("mixed bundle ok count", 0, out.okCount);
+        eq("mixed bundle warn count", 1, out.warnCount);
+        eq("mixed bundle reject count", 1, out.rejectCount);
+        eq("mixed bundle rejected member dir", "A", out.members.get(0).dir);
+        eq("mixed bundle rejected member status", "rejected", out.members.get(0).status);
+        eq("mixed bundle rejected member code", "badmeta", out.members.get(0).code);
+        eq("mixed bundle accepted member key", "RejectOne@B", out.members.get(1).key);
+        eq("mixed bundle installed only the good member", "[RejectOne@B]", ModImporter.lastInstalledIds.toString());
+        eq("mixed bundle rejected member absent", false, new File(lib3, "RejectOne@A").exists());
+
+        // requires stored in the installed metadata
+        File lib4 = tmpDir("req020");
+        String r = ModImporter.installZip(new ByteArrayInputStream(zip("Mod_Information.toml", reqMeta,
+                "Mod/mod.txt", "x")), lib4, "req.ffmod");
+        eq("requires package installs", "ok", r);
+        ModImporter.ModEntry re = ModImporter.readMeta(new File(lib4, ModImporter.lastInstalledId));
+        eq("requires stored in meta", "[base.pack, util]", re.requires.toString());
+    }
+
+    /** Round 2 hardening: TOML depth, junk docs, declared entry size enforcement, metadata cleaning. */
+    private static void testReviewRound2() throws Exception {
+        StringBuilder deep = new StringBuilder("v = ");
+        for (int i = 0; i < 100; i++) {
+            deep.append('[');
+        }
+        deep.append('1');
+        for (int i = 0; i < 100; i++) {
+            deep.append(']');
+        }
+        eq("toml rejects deeply nested arrays", null, Toml.parse(deep.toString()));
+        StringBuilder deepTables = new StringBuilder("v = ");
+        for (int i = 0; i < 100; i++) {
+            deepTables.append("{a=");
+        }
+        deepTables.append('1');
+        for (int i = 0; i < 100; i++) {
+            deepTables.append('}');
+        }
+        eq("toml rejects deeply nested inline tables", null, Toml.parse(deepTables.toString()));
+        StringBuilder okDeep = new StringBuilder("v = ");
+        for (int i = 0; i < 20; i++) {
+            okDeep.append('[');
+        }
+        okDeep.append('1');
+        for (int i = 0; i < 20; i++) {
+            okDeep.append(']');
+        }
+        eq("toml keeps moderately nested arrays", Boolean.TRUE,
+                Boolean.valueOf(Toml.parse(okDeep.toString()) != null));
+
+        ModPack.Package p = ModPack.inspect(zip("Mod_Information.toml",
+                MIN_META + "[[docs]]\nfile = \"DOCS/.DS_Store\"\n",
+                "Mod/mod.txt", "x", "DOCS/.DS_Store", "junk"));
+        eq("docs referencing a junk entry is a warning", "", p.error);
+        eq("docs junk entry warns nodoc", "[nodoc]", p.warnings.toString());
+        eq("docs junk entry is not stored", 0, p.docs.size());
+
+        byte[] pkg = zip("Mod_Information.toml", MIN_META,
+                "Mod/mod.txt", "x", "Mod/Data/a.txt", "hello");
+        byte[] patched = patchCentralUsize(pkg, "Mod/Data/a.txt", 2);
+        ArchiveSource src = ArchiveSource.of(patched);
+        try {
+            ArchiveSource.Listing lst = src.listing();
+            eq("patched central directory still lists", true, lst.ok());
+            ModPack.Entry e = findByName(lst.entries, "Mod/Data/a.txt");
+            eq("patched central declared size", Long.valueOf(2), e == null ? null : Long.valueOf(e.size));
+            java.io.InputStream in = e == null ? null : src.open(e);
+            boolean threw = false;
+            if (in == null) {
+                threw = false;
+            } else {
+                byte[] first = new byte[2];
+                int n1 = in.read(first);
+                eq("patched entry first read within size", 2, n1);
+                try {
+                    in.read();
+                } catch (IOException ex) {
+                    threw = true;
+                }
+                in.close();
+            }
+            eq("entry over declared size throws", Boolean.TRUE, Boolean.valueOf(threw));
+            eq("read rejects entry over declared size", null, src.read(e, 64));
+        } finally {
+            src.close();
+        }
+        File lib = tmpDir("capinstall");
+        String r = ModImporter.installZip(new ByteArrayInputStream(patched), lib, "cap.zip");
+        eq("install rejects entry over declared size", true, r.startsWith("fail:"));
+        eq("rejected oversized entry leaves library empty", 0, lib.listFiles().length);
+
+        File root = tmpDir("cleanmeta");
+        String dirty = "spec_version = \"0.1.0\"\n"
+                + "name = \"N\u202Eame\"\n"
+                + "version_name = \"1.0.0\"\n"
+                + "version_code = 1\n"
+                + "authors = [\"A\u202EB\"]\n"
+                + "license = \"M\u202EIT\"\n"
+                + "description = \"D\u202Eesc\"\n"
+                + "[game_version]\n"
+                + "target = \"13.2.0\"\n";
+        r = ModImporter.installZip(new ByteArrayInputStream(zip("Mod_Information.toml", dirty,
+                "Mod/mod.txt", "<version>1</version>")), root, "dirty.ffmod");
+        eq("dirty metadata installs ok", "ok", r);
+        String key = ModImporter.lastInstalledId;
+        File metaFile = new File(new File(root, key), ModImporter.META);
+        String rawMeta = readFile(metaFile);
+        eq("stored metadata has no bidi controls", Boolean.FALSE,
+                Boolean.valueOf(rawMeta.indexOf('\u202E') >= 0));
+        ModImporter.ModEntry me = ModImporter.readMeta(new File(root, key));
+        eq("cleaned meta name", "Name", me.name);
+        eq("cleaned meta authors", "AB", me.authors);
+        eq("cleaned meta license", "MIT", me.license);
+        eq("cleaned meta description", "Desc", me.description);
+    }
+
+    /** Returns a copy of a single-entry-size-patched zip: changes the central usize of one entry. */
+    private static byte[] patchCentralUsize(byte[] zip, String targetName, int newSize) {
+        byte[] z = Arrays.copyOf(zip, zip.length);
+        int eocd = z.length - 22;
+        while (eocd >= 0 && le32At(z, eocd) != 0x06054b50L) {
+            eocd--;
+        }
+        int count = (z[eocd + 10] & 0xFF) | ((z[eocd + 11] & 0xFF) << 8);
+        int p = (int) le32At(z, eocd + 16);
+        for (int i = 0; i < count; i++) {
+            int nl = (z[p + 28] & 0xFF) | ((z[p + 29] & 0xFF) << 8);
+            int el = (z[p + 30] & 0xFF) | ((z[p + 31] & 0xFF) << 8);
+            int cl = (z[p + 32] & 0xFF) | ((z[p + 33] & 0xFF) << 8);
+            String name = new String(z, p + 46, nl, UTF8);
+            if (targetName.equals(name)) {
+                z[p + 24] = (byte) (newSize & 0xFF);
+                z[p + 25] = (byte) ((newSize >> 8) & 0xFF);
+                z[p + 26] = (byte) ((newSize >> 16) & 0xFF);
+                z[p + 27] = (byte) ((newSize >> 24) & 0xFF);
+                return z;
+            }
+            p += 46 + nl + el + cl;
+        }
+        return z;
     }
 
     // ---------------------------------------------------------------- helpers

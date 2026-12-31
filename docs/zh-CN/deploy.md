@@ -12,12 +12,13 @@
 ## 1. 管理器是什么
 
 管理器是一套纯 Java 的 Android 界面代码（`core/src/com/windowsgames/firefight/`），
-以**额外的 dex** 追加进交战 APK，并提供三个 Activity：
+以**额外的 dex** 追加进交战 APK，并提供四个 Activity：
 
 | 组件 | 作用 |
 | --- | --- |
-| `MyGame` | 新的启动 Activity。游戏启动时先弹一个提示框「是否使用模组管理器」，选「是」进管理器，选「否」或 15 秒超时直接进游戏 |
-| `ModManagerActivity` | 管理器主界面：模组管理 / 地图管理 / 关于管理器 三个页签，标题栏可切换界面语言、可返回游戏 |
+| `ModGateActivity` | **启动闸门**（桌面入口）。普通 Activity，不加载任何 `.so`；由 `Takeover` 判定后拉起管理器接管，或直接放行游戏。管理器「开始游戏」调用的 `startGame()` 也在这里 |
+| `MyGame`（游戏原版） | 游戏自带的 `SDLActivity` 入口，补丁保留不动（清单里为 `exported=false`）。只有闸门放行 / 管理器点「开始游戏」后才启动它，这时才加载 `SDL2*` 与 `libmain.so` |
+| `ModManagerActivity` | 管理器主界面：模组管理 / 地图管理 / 关于管理器 三个页签，标题栏可切换界面语言、可「开始游戏」（直接启动游戏，此时 `.so` 才第一次加载） |
 | `ModImportActivity` | 从文件管理器 / 其他应用「打开方式」里接收 `.zip`，把模组包导入管理器 |
 
 它不改游戏逻辑，只借用游戏的包名和沙盒：
@@ -25,7 +26,9 @@
 * **必须是同一个包名、同一份签名**，玩家装的是「游戏 + 管理器」一个 App，存档、模组目录、
   权限都属于这个 App。所以正确做法是把管理器打到你**自己那份已经打过模组的交战 APK** 上，
   而不是从零做一个新 App。
-* 管理器要读写模组/地图目录，沿用游戏已声明的 `MANAGE_EXTERNAL_STORAGE` 权限，不额外申请。
+* 管理器要读写模组/地图目录，`patch_worktree.py` 会在游戏清单没有声明权限时补上
+  `MANAGE_EXTERNAL_STORAGE`（以及 Android 10 及更老系统用的
+  `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`）。
 
 ---
 
@@ -93,12 +96,12 @@ pwsh -File core/tools/build.ps1
 pwsh -File core/tools/verify_apk.ps1
 ```
 
-产物：`out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk`（含全部 36 张地图，约 690 MB）。
+产物：`out/Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk`（含全部 36 张地图，约 690 MB）。
 
 安装到设备：
 
 ```powershell
-adb install -r out\Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk
+adb install -r out\Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk
 ```
 
 如果设备上已经装了别的签名的同包名 App，`adb install -r` 会报
@@ -118,34 +121,34 @@ adb uninstall com.windowsgames.firefight
 2. `apktool d -f -p core/framework -o core/work/v1341 <你的 APK>`，反编译日志写
    `core/logs/decode.log`。
 3. 跑 `core/tools/patch_worktree.py`，它对工作树做四件幂等的事：
-   * **注册两个 Activity**：在 `AndroidManifest.xml` 里游戏自己的 `MyGame` 之后插入
-     `ModManagerActivity`（`exported=false`）与 `ModImportActivity`（`exported=true`，
-     带 3 个 intent-filter：`VIEW application/zip`、`VIEW application/x-zip-compressed`、
-     `SEND application/zip`，以及 `.ffmod` 文件名过滤）。重复执行不会插第二遍。
+   * **注册闸门与两个管理器 Activity**：把 `AndroidManifest.xml` 里原 `MyGame` 的启动项改名为
+     `ModGateActivity`（保留 `MAIN`/`LAUNCHER`），原 `MyGame` 另留一条 `exported="false"` 的
+     `<activity>`；再插入 `ModManagerActivity`（`exported=false`）与 `ModImportActivity`
+     （`exported=true`，带 `VIEW application/zip`、`VIEW application/x-zip-compressed`、
+     `SEND application/zip` 以及 `.ffmod` / `.ffmods` 文件名过滤）。重复执行不会插第二遍。
    * **jpg 资产保持不压缩**：往 `apktool.yml` 的 `doNotCompress` 里加 `jpg`。13.4.1 的 base 包
      没有任何 jpg 资产，不加的话 apktool 会把 993 张地图瓦片全部 deflate。
    * **放进示例模组**：`core/assets/Mod/` → `work/v1341/assets/Mod/`。
-   * **让位旧的游戏入口**：把 `smali*/com/windowsgames/firefight/MyGame.smali`
-     备份成 `core/backup/MyGame.smali.orig` 后删除 —— 新的 `MyGame` 由 Java 源码提供，
-     同一个类名，dex 里只有一份。
+   * **保留游戏的 `MyGame.smali`**：不再替换/删除游戏原生的入口类；旧版本删掉了它的，这里从
+     `core/backup/MyGame.smali.orig` 还原回 `smali/com/windowsgames/firefight/MyGame.smali`。
 4. 带 `-MapsDir <目录>` 时，把 `<目录>\*`（每个地图代码一个文件夹）复制到
    `work/v1341/assets/Maps/`；已有的 `assets/Maps` 会被逐文件覆盖。
-5. 自检：打印两个 Activity 是否已注册、旧 smali 是否已移除，不通过就报错退出。
+5. 自检：打印闸门 / 两个管理器 Activity / 游戏 `MyGame` 是否已注册、原 `MyGame.smali` 是否在位，
+   不通过就报错退出。
 
 `-Force` 会删掉已有工作树重来；`-SkipPatch` 只反编译不补丁（自己手动改工作树时用）。
 
-### 4.2 `build.ps1`（8 步）
+### 4.2 `build.ps1`（7 步）
 
 | 步骤 | 做什么 | 关键点 |
 | --- | --- | --- |
-| [1/8] | `gen_l10n.py` 生成 `res/values*/ffm_strings.xml` | 28 个语种 + 默认英文；同时校验 Java 里用到的每个 `t("key")` 都有定义 |
-| [2/8] | 备份并删除旧的 `MyGame.smali` | 幂等：已经删过就跳过 |
-| [3/8] | `javac --release 8` 编译 `core/stub` 里的 `SDLActivity` 桩 | 只是为了让管理器代码能编译过，不进包 |
-| [4/8] | `javac --release 8` 编译 `core/src` 全部源码 → `jar` | 会打印 class 文件数 |
-| [5/8] | `d8 --min-api 24 --release` 转 `classes.dex` | |
-| [6/8] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v1341` | 日志 `core/logs/build-apktool.log` |
-| [7/8] | `inject_dex.py` 把 `classes.dex` 以 **`classes4.dex`** 追加进 APK | append-only：原来的 dex 与 `.so` 条目一律不重写，保证体积巨大的 `.so` 仍以 `stored`（不压缩）方式存在 |
-| [8/8] | `zipalign -f -p 4` + `apksigner sign`（v1+v2） | `-NoSign` 可跳过去拿未签名包 |
+| [1/7] | `gen_l10n.py` 生成 `res/values*/ffm_strings.xml` | 28 个语种 + 默认英文；同时校验 Java 里用到的每个 `t("key")` 都有定义 |
+| [2/7] | 再跑一遍 `patch_worktree.py` | 幂等：补全清单 / 还原 `MyGame.smali` / 资产 |
+| [3/7] | `javac --release 8` 编译 `core/src` 全部源码 → `jar` | 会打印 class 文件数；不再需要 `SDLActivity` 编译期桩 |
+| [4/7] | `d8 --min-api 24 --release` 转 `classes.dex` | |
+| [5/7] | `apktool b -p core/framework -o core/build/unsigned.apk core/work/v1341` | 日志 `core/logs/build-apktool.log` |
+| [6/7] | `inject_dex.py` 把 `classes.dex` 以 **`classes4.dex`** 追加进 APK | append-only：原来的 dex 与 `.so` 条目一律不重写，保证体积巨大的 `.so` 仍以 `stored`（不压缩）方式存在 |
+| [7/7] | `zipalign -f -p 4` + `apksigner sign`（v1+v2） | `-NoSign` 可跳过去拿未签名包 |
 
 构建脚本刻意**没有**用 `$ErrorActionPreference = "Stop"`：`javac`/`d8`/`apksigner`
 会把警告写到 stderr，Stop 模式下 PowerShell 会把原生命令的 stderr 当成终止错误。
@@ -158,7 +161,8 @@ adb uninstall com.windowsgames.firefight
 用 `pwsh -File core/tools/verify_apk.ps1` 会自动查这些（G1–G9 全 0 才算通过）：
 
 * `classes4.dex` 存在，且原有 dex / `.so` 条目没被重写（`.so` 仍是 `stored`）；
-* `AndroidManifest.xml` 里有 `MyGame`、`ModManagerActivity`、`ModImportActivity`；
+* `AndroidManifest.xml` 里有 `ModGateActivity`（桌面入口）、`MyGame`（`exported=false`）、
+  `ModManagerActivity`、`ModImportActivity`；注入的 `classes4.dex` 不含 `MyGame`（不遮蔽游戏原类）；
 * `res` 里有 `ffm_mm_*` 等管理器文案，且中/日译文能查出来（`自定义地图`、`カスタムマップ`）；
 * `zipalign`、`apksigner` 校验通过，包名 `com.windowsgames.firefight`、`versionCode 13410`。
 
@@ -169,8 +173,14 @@ adb uninstall com.windowsgames.firefight
 **装不上 / 提示签名冲突。** 你手上的游戏与要装的包签名不同。先在设备上卸载旧包再装，
 或用同一把证书给你的包签名（`-Keystore`）。
 
-**启动后只有提示框，或者 15 秒后直接进游戏。** 这是预期行为：提示框选「否」或超时都会
-直接进游戏；选「是」才进管理器。想改默认行为见 `MyGame.java`。
+**启动后直接进管理器。** 这是预期行为：点图标先进 `ModGateActivity`（此时还没有加载任何
+`.so`），由它拉起管理器；标题栏点「开始游戏」（或列表页返回键）才启动游戏原生的 `MyGame`，
+这时 `libmain.so` 才第一次加载，读到的就是改完的 `Mod/`。改完不需要重启确认、也不会杀进程。
+
+**启动后直接进游戏，没看到管理器。** 这是安全启动：上一次接管没等到管理器就绪（管理器启动
+失败 / 进程被杀），或上一次会话死在管理器界面里时，本次跳过管理器直进游戏，下次启动会再尝试
+接管。原因写在 `Download/Firefight-Mod-Manager/<包名>/log_*.txt` 里（搜索 `boot decision`
+和 `FATAL`）。
 
 **进游戏停在 "The map package: ASTM can't be found"。** 13.4.1 的 base 包没有 `assets/Maps`。
 带上 `-MapsDir`（指向电脑 Steam 版交战的 `Maps` 目录）重跑 `prepare_work.ps1`，再重新构建。
@@ -179,9 +189,9 @@ adb uninstall com.windowsgames.firefight
 模组与地图；没有任何自定义内容时列表为空并显示占位文案。先用游戏自带的导入功能或管理器的
 「导入模组」放一份进去。
 
-**设备是 Android 11+ 且管理器读写不了外部目录。** 游戏清单里已声明
-`MANAGE_EXTERNAL_STORAGE`，首次进入时系统会引导去授权；管理器里「关于管理器 → 权限」
-也提供了跳转。
+**设备是 Android 11+ 且管理器读写不了外部目录。** 打过补丁的清单已声明
+`MANAGE_EXTERNAL_STORAGE`，所以「所有文件访问权限」开关是可用的；管理器首次启动会打开该
+系统页面，管理器里「关于管理器 → 权限」也能再次跳过去。
 
 **apktool 报 `Could not create framework directory: C:\Users\<你>\AppData\Local\apktool\framework`。**
 说明它想写默认框架目录但没有权限。本项目的脚本一律传 `-p core/framework`，不碰那个目录。

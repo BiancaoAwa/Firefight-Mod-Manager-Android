@@ -5,7 +5,7 @@ param(
     [switch]$ShotOnly,
     [string]$Apk = "",
     [string]$AndroidSdk = "",
-    [string]$Package = "com.windowsgames.firefight.mod"
+    [string]$Package = "com.windowsgames.firefight"
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -16,9 +16,9 @@ if (-not $adb -or -not (Test-Path $adb)) {
     Write-Output "adb not found; install Android SDK platform-tools, or pass -AndroidSdk <sdk dir>"
     exit 1
 }
-if (-not $Apk) { $Apk = Join-Path $OutDir "Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk" }
+if (-not $Apk) { $Apk = Join-Path $OutDir "Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk" }
 $pkg  = $Package
-$act  = "com.windowsgames.firefight.MyGame"
+$act  = "com.windowsgames.firefight.ModGateActivity"
 $shot = Join-Path $RepoDir "shots"
 New-Item -ItemType Directory -Force -Path $shot | Out-Null
 if (-not $ShotOnly -and -not (Test-Path $Apk)) { Write-Output "APK does not exist: $Apk (run core/tools/build.ps1 first)"; exit 1 }

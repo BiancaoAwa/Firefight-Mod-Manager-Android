@@ -5,7 +5,372 @@
 This is a record of "why the code looks the way it does". It reads fine backwards too: every
 section notes the **problem of the moment -> how it was located -> how it was fixed**.
 
+> Note: the version number is back at `0.2.0` (no bump before the first release). The 0.2.1 / 0.2.2
+> labels in rounds 21 and 22 were internal iteration markers only; everything is folded into 0.2.0,
+> and code, logs and artifact are `0.2.0` / `ffm-0.2.0` / `Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk`.
+
 ---
+
+## Round 29: code review continued -- map code detection, overlay path conflicts, transactional moves, log sinks, drag cancel
+
+**Problem**: the user asked to continue. This pass re-read `LogStore`, `L10n`, `Ui`, `Sandbox`, `Perms`, `ModManagerActivity` and the slot/overlay/import code of `ModImporter`, finding these real defects:
+
+* **`MapImporter.detectCode` had dead `looksLikeMap` logic**: it ended with `if (fromZip != null && looksLikeMap(dir)) return fromZip; return fromZip;`, so any zip named with four alphanumerics (for example `ABCD.zip` containing only `notes.txt`) was accepted as map `ABCD`; `looksLikeMap` also returned true for any directory, making the content check meaningless.
+* **Failed map deletes still rewrote the projection**: `MapImporter.remove` only set `ok = false` when deleting the folder failed but still removed the code from `.ffm-map-order` and `CustomMapCodeNames.txt`, leaving a map folder on disk that silently became disabled.
+* **File/directory type conflicts between mods broke overlay rebuilds**: when an earlier mod had directory `a/` and a later mod had file `a` (or vice versa), `mkdirs` / `FileOutputStream` threw in `copyPayload`, `rebuildOverlayLocked` abandoned the whole build, yet the UI showed the mods as enabled.
+* **Reinstalling a same-signature mod could skip the overlay rebuild**: the signature only covered key, file count, bytes and `.ffm-meta` mtime/length, so an overwrite with the same payload size within the same millisecond matched the old signature; additionally an externally wiped `Mod/` was still treated as current when the signature line matched.
+* **State-file keys were unvalidated and migration could overwrite a payload**: `enabledIds` / `readOrder` accepted any line; with an empty enabled list `migrateLocked` targeted `"Mod"` even when `Mod-disabled/Mod` already held data, and `moveData` deleted that folder first; `orderIds` also ran without the lock or migration.
+* **`moveDir` deleted the old directory before placing the new one**: during a mod update the old payload/package folder was removed by `deleteTree(dst)` before rename/copy succeeded, so a failure lost the old version.
+* **Log pruning and sinks disagreed**: `prune` never cleaned the fallback directory when `publicDir` existed; a successful MediaStore `insert` followed by a null stream or failed write left an empty row; a successful fallback write was not recorded as the active sink, so every later event rewrote the whole buffer and retried MediaStore; log directories checked existence but not writability.
+* **Platform details**: `Sandbox.rootOf` only checked existence/mkdirs, so a non-writable hardcoded `/storage/emulated/0/...` path blocked the real fallback; `Perms.request` failed silently on OEM builds lacking `MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`; `L10n.applyOverride` cached a configuration context created from an Activity.
+* **Cancelled drags still committed reorders**: list drags handled `ACTION_CANCEL` like `ACTION_UP` and called `endDrag`; `keyDisplay` concatenated an overlay-report key into a path unchecked.
+
+**Fix**:
+
+* `MapImporter`: `detectCode` only uses the filename fallback when `fromZip != null && looksLikeMap(dir, 3)` and otherwise returns null; `looksLikeMap` recursively checks visible folders and skips hidden / `__MACOSX`; `remove` logs and returns `fail` before touching order/code files when folder deletion fails.
+* `ModImporter`: `copyPayload` removes the opposite-type destination on file/directory conflicts, drops stale `owners` subtree entries and records the override; `rebuildOverlayLocked(c, force)` adds `force` plus a `hasData(mod)` check, with install and delete using force; `enabledIds` / `readOrder` filter with `isSafeKey`, `migrateLocked` validates the id and refuses to overwrite an existing payload, and `orderIds` locks and migrates; `moveDir` renames an existing destination to a hidden aside folder first and `restoreMoved` restores it on failure.
+* `LogStore`: `prune` uses `pruneDir` for both the public and fallback directories; MediaStore write failures call `delete(u, null, null)`; a successful fallback write assigns `file = f` so later events append only new lines; `usableDir` requires `canWrite()` in `publicDir` / `fallbackDir`.
+* `Sandbox` / `Perms` / `L10n`: `usable` requires writable candidate directories; API 30+ startup failure falls back to `Settings.ACTION_APPLICATION_DETAILS_SETTINGS`; `applyOverride` uses `getApplicationContext()` for the configuration context.
+* `ModManagerActivity`: `ACTION_CANCEL` calls new `abortDrag()` and restores row visuals (translation, alpha, elevation); `cancelDrag` restores too; `keyDisplay` reads metadata only when `isSafeKey(key)` holds.
+* Tests: `PureTest` adds `testReviewRound3` with 10 checks (`detectCode` rejects folder-only/non-map fallback, accepts image/nested/world.dat maps, overlay file↔directory conflict replacement) -> 245; `ModPackTest` stays 562 and `TakeoverTest` stays 53.
+
+**Result**: `test/run.ps1` all green (`PureTest` 245, `ModPackTest` 562, `TakeoverTest` 53); `build.ps1` -> BUILD OK (`classes4.dex` 217844 bytes, APK 593,030,627 bytes / 565.6 MB, SHA-256 `3A62BC6FE582CB8BB61105B009A90435D5083FA52DB6975629FD4E864F35468E`); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, 304 ffm_ resources). Version remains `0.2.0`, not committed.
+
+---
+
+## Round 28: code review continued -- declared size enforcement, library key validation, transactional map replace, TOML depth, mixed CDATA
+
+**Problem**: the user asked to continue the code review. This pass swept `ArchiveSource`, `ModImporter`, `MapImporter`, `ModPack`, `Toml` and `tagGet` again and found these real defects:
+
+* **The central-directory declared size was never enforced while reading**: `ArchiveSource.open` handed out raw `ZipInputStream` / `ZipFile` / `openRaw` streams, while `validate` only used central `usize` for the limits and expansion ratio. A zip whose central `usize` was patched smaller (or a deflate stream expanding past its declared size) was still written in full by `extractSpec`, bypassing the 512 MB total cap and making validation decorative.
+* **`deleteSlots` / `packDir` / `libDir` built paths straight from a key**: public callers could pass `../Mod` or internal folder names so `new File(lib, id)` deleted outside the library (for example the map or `Mod/` overlay); duplicate keys made the second delete fail and turned the overall result into `false`; `.backup/<key>` folders were also left behind after deleting a mod.
+* **Map import replacement deleted the old map before placing the new one**: on an existing folder `MapImporter.importZip` renamed it to `.old/`, fell back to `deleteTree(dst)` when that rename failed, and had no rollback when copying the new content failed; every successful replace also left an `.old/` copy behind. The destination check only used the exact upper-case path, so a lower-case folder `abcd` on disk ended up alongside a new `ABCD`.
+* **TOML arrays / inline tables had no nesting depth limit**: `Toml.value/array/inlineTable` were purely recursive; a crafted `Mod_Information.toml` with tens of thousands of `[` or `{a=` threw `StackOverflowError` (only `RuntimeException` was caught), crashing the import instead of returning `badmeta`.
+* **`tagGet` only special-cased a value that started with CDATA**: `<name><![CDATA[A <b>]]> tail</name>` fell through to the generic path where `replaceAll("<[^>]*>"," ")` stripped `<b>` inside the CDATA, dropped the `tail`, and `xmlDecode` decoded `&amp;` inside the CDATA that should stay literal.
+* **Text reads and legacy `installZip` were still unbounded**: `readText` loaded the whole `mod.txt` / `mod.json` / `.ffm-meta` into memory, so a 200 MB `mod.txt` in a legacy package could OOM the list/import; `installZip(InputStream)` copied the stream into memory with no cap, bypassing the 1 GiB limit round 27 added to `importArchive`.
+* **Fields written to `.ffm-meta` were not cleaned**: `installPackage` copied raw TOML `name` fallback, `authors`, `license`, `description` and `bundleMember` into the metadata file; reads cleaned them, but the file on disk still carried bidi / control characters. Temp folder names used milliseconds and could collide in the same millisecond.
+* **Doc validation counted junk entries as usable files**: `ModPack.validate` built its `files` set without excluding `junk` (`.DS_Store` etc.); a `[[docs]]` entry pointing at a junk file passed validation, but `extractSpec` skips junk so the doc page silently disappeared from the stored package.
+
+**Fix**:
+
+* `ArchiveSource`: new `CappedEntryInputStream` wraps every open path (memory `ZipInputStream`, `ZipFile`, `openRaw`) and counts against `e.size` from the central directory; once the declared size is reached, one more byte from the underlying stream raises `IOException("entry exceeds declared size")`; `read()` returns null and `extractSpec` fails the install with `fail:save` and cleans its temp folder.
+* `ModImporter`: new `isSafeKey` (rejects empty, dot-leading, `/`, `\`, C0/DEL controls); `deleteSlots` logs and fails unsafe keys, ignores duplicate keys and removes `backupRoot(lib,id)`; `packDir` / `libDir` share the guard. `readText` reads at most `MAX_TEXT_BYTES = 1 MiB`; `installZip(InputStream)` uses `copyCapped(..., MAX_ARCHIVE_BYTES)` and returns `fail:toobig` on `TooBigException`; `installPackage` names its temp folder with `nanoTime` and applies `cleanDisplay` to `name`, `authors`, `license`, `description` and `bundleMember` before writing metadata.
+* `MapImporter`: new `replaceMapFolder(root, code, content)` finds an existing folder case-insensitively, renames it into `.old/`, restores it on a failed placement, and removes the aside copy and an empty `.old` only after success; `importZip` delegates to it and appends a `nanoTime` suffix to its temp folder name.
+* `Toml`: new `MAX_DEPTH = 64`; `value(depth)` / `array(depth)` / `inlineTable(depth)` throw `IllegalArgumentException` past it, and `parse` also catches `StackOverflowError` and returns null.
+* `ModImporter.tagGet`: new `tagValue(src, from, close)` scanner -- comments are dropped, CDATA is appended verbatim (no entity decoding, no tag stripping), text outside CDATA is `xmlDecode`d, nested tags become spaces and a plain `<` in text stays; replaces both the early CDATA return and the regex stripping.
+* `ModPack.validate`: the doc file set filters `!e.junk`, so `[[docs]]` targeting a junk file records `nodoc` and adds nothing to `p.docs`.
+* Tests: `PureTest` adds 22 checks (mixed CDATA/entity/tail values, `isSafeKey` rejections, 1.5 MB `mod.txt` name read, transactional map replace with case-insensitive folder and `.old` cleanup) -> 235; `ModPackTest` adds 19 checks (TOML deep array/inline-table rejection and 20-level acceptance, junk doc `nodoc`, patched central `usize` stream/install rejection, cleaned stored metadata) -> 562; `TakeoverTest` stays 53.
+
+**Result**: `test/run.ps1` all green (`PureTest` 235, `ModPackTest` 562, `TakeoverTest` 53); `build.ps1` -> BUILD OK (`classes4.dex` 216072 bytes, APK 593,030,627 bytes / 565.6 MB, SHA-256 `4BA55F0866C49A0A739A41F34248CB855D57F98FE44E81B824C8584ED0F1B7FA`); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, 304 ffm_ resources). Version remains `0.2.0`, not committed.
+
+---
+
+## Round 27: general code review -- zip limits and legacy entry names, metadata spoofing, map delete paths, launch gate
+
+**Problem**: the user asked to continue the code review. This pass moved beyond display text and swept the file / archive / launch boundaries of `MapImporter`, `ArchiveSource`, `ModImporter`, `Takeover`, `ModGateActivity`, `ModImportActivity` and `ModManagerActivity`:
+
+* **Map zips had no unpack limits and a wrong path filter**: `MapImporter.extractZip` used a crude `startsWith("/") || contains("..")` test, which rejected harmless names such as `map..v1` but did not apply the spec path rules (drive letters / empty segments); more importantly there was no cap on entry count or unpacked size (zip bomb / storage fill), and `ZipInputStream` / `FileOutputStream` were not closed in `finally` when reading failed.
+* **Legacy-code-page zip entries were listed but could not be opened**: validation decodes non-UTF-8 names with the IBM437 fallback, yet `open()` looked them up through `ZipFile(File)` / `ZipInputStream` under UTF-8, so GBK names (old Chinese packages zipped on Windows) always returned null and payload extraction failed.
+* **Map delete had a traversal hole and could not delete differently cased folders**: `MapImporter.remove` resolved `new File(root, code)` directly (so a `../x` code escaped the maps root), and a hand-copied folder named `abcd` appeared as code `ABCD` while deletion looked for the upper-case path, leaving the folder on disk.
+* **A tampered `.ffm-meta` could impersonate another library key and inject raw display fields**: `readMeta` trusted `id` and `idAccepted` from the file unconditionally; `version`, `gameVersion`, `gameMin/Max`, `archive`, `warnings`, `source`, `time`, `bundle` and `requires` skipped `cleanDisplay`, and `metaName` / `ModEntry.label()` kept raw fallbacks.
+* **Remaining raw UI concatenations**: the mod list / detail header / delete dialog slot id, requires chip tokens, warning text fallback, `updateLabel`, single-import key, `keyDisplay`, `toast`, `ModImportActivity`'s updateLabel / warnText / single key, and the map import snack code.
+* **Crash text truncation could split a surrogate pair and reads were unbounded**: `Takeover.recordCrash` / `describe` used `substring(0, 4000/3800)`, so cutting at a high surrogate wrote a lone surrogate; `takeCrash` read a tampered huge `.ffm-crash` whole; `fails + 1` could overflow from a crafted huge counter.
+* **Unbounded import stream**: `importArchive` copied an incoming stream to the temporary file without any size limit, letting a shared huge file fill storage.
+* **Wrong backup order on update**: `installPackage` overwrote the package directory before backing up the old payload and ignored a backup failure; if the payload move or backup failed afterwards there was no rollback.
+* **Launch gate was not an atomic once-only latch**: `ModGateActivity.startGame` set `gameStarted` after `startActivity` and did not check it on entry; a fast double tap on "Start game" or a recreated gate could start `MyGame` twice in one process, violating the single SDL initialisation rule.
+
+**Fix**:
+
+* `MapImporter.extractZip`: uses `ModPack.normEntry` for spec path checks (skips invalid / traversal entries while keeping valid names), drops entries with ASCII control characters, and enforces `MAX_ZIP_ENTRIES=4096`, `MAX_ZIP_ENTRY_BYTES=256 MB`, `MAX_ZIP_TOTAL_BYTES=512 MB`; exceeding a limit throws IOException so the import fails and cleans the temp folder; `zin` and every `fos` close in `finally` with a single `closeEntry()` per entry.
+* `ArchiveSource`: `ModPack.Entry` gains `localOffset` / `compressedSize` filled by `validate`; `open()` falls back to `openRaw(e)` when `ZipFile` lookup fails or throws, reading the local header at the central-directory offset and streaming raw stored bytes or a raw-deflate `InflaterInputStream` through `BoundedInputStream`, for both file and memory archives; the memory `ZipInputStream` hit path no longer closes its stream prematurely.
+* `MapImporter`: new `safeMapSegment` (rejects empty, hidden / dot-leading, `/`, `\` and C0/DEL controls) and `findMapDir` (exact path first, then a case-insensitive scan of visible directories); `remove` validates the segment and deletes the real folder; projection and logs still use the upper-case code.
+* `ModImporter.readMeta`: `id` only takes effect when it equals the directory name, any mismatch clears a spoofed `idAccepted`; all display fields and `requires` tokens pass `cleanDisplay`; the empty-name fallback is cleaned; `metaName` cleans and trims; `label()` cleans the id fallback and version.
+* `ModManagerActivity` / `ModImportActivity`: all remaining spots above pass `cleanDisplay`; `toast` cleans its text; `warnText` cleans before returning.
+* `Takeover`: new surrogate-safe `cutText` for `recordCrash` / `describe`; `read` is limited to 64 KB; new saturating `nextFails` capped at 1,000,000.
+* `ModImporter.importArchive`: new `MAX_ARCHIVE_BYTES = 1 GiB` with `copyCapped` / `TooBigException`; over-limit removes the temp file and reports `toobig`.
+* `ModImporter.installPackage`: reads the old version and runs `backup` before touching the package directory; a failed backup returns `save` without changing old files, and a partial backup directory is cleaned on copy failure.
+* `ModGateActivity.startGame`: checks and reserves `gameStarted` inside a synchronized block, logs and returns true (caller still finishes) when the game already started, and rolls the latch back if `startActivity` throws.
+* Tests: `PureTest` adds 27 checks (map zip traversal / safe extraction, segment validation, case-insensitive map folder lookup, meta id spoofing / field cleaning, GBK-named entry read from memory and file archives) -> 213; `TakeoverTest` adds 3 checks (surrogate boundary in crash text / describe) -> 53; `ModPackTest` stays 543.
+
+**Result**: `test/run.ps1` all green (`PureTest` 213, `ModPackTest` 543, `TakeoverTest` 53); `build.ps1` -> BUILD OK (`classes4.dex` 213988 bytes, APK 593,026,531 bytes / 565.6 MB, SHA-256 `CDF869AD83711FE00725918B79C6CEF438F549D232379EDF4F63E02D41B3181C`); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, 304 ffm_ resources). Version remains `0.2.0`, not committed.
+
+---
+
+## Round 26: adversarial text pass III -- invisible marks and tag block, `tagGet` scan, map folder names, log lines
+
+**Problem**: the user said to continue. This pass went after glyph-level invisible text and the remaining XML / log readers:
+
+* **Line separators and invisible format characters still reached the UI**: `cleanDisplay` left U+2028 / U+2029 (Unicode line / paragraph separators, which Android's text layout breaks lines on, so a metadata name could break single-line labels and dialogs), U+180E, U+2061..U+2064, U+206A..U+206F, U+FFF9..U+FFFB and the whole Unicode TAG block U+E0000..U+E007F (invisible, able to hide arbitrary text in a display name) alone; `safeName` kept them in library keys too.
+* **`tagGet` could still be fooled by a `<name>` inside another element's CDATA or attribute text**: the round-25 version stripped comments globally and matched the first `<name` by regex, so `<description><![CDATA[<name>Fake</name>]]></description><name>Real</name>` returned Fake; `<info note="<name>Fake</name>"/>` matched inside the attribute value; a quoted `>` in an attribute cut the match short. Comments inside the value were also left in the text.
+* **Non-code map folder names were shown raw**: `MapEntry.display` returned the folder name `code` when there was no scenario name, and `MapImporter.describe`, the map row subtitle (`sub.append(e.code)`) and the delete confirmation concatenated `e.code` directly; a hand-copied folder with bidi / control characters rendered verbatim.
+* **Log lines could be injected with a newline from a file name**: `LogStore.event` appended the raw message, so a `displayName(Uri)` carrying `\n` / bidi could fake timestamped lines in the event log.
+
+**Fix**:
+
+* `ModImporter.cleanDisplay`: U+2028 / U+2029 become spaces like `\n`; new `isInvisibleFormat(char)` filters U+180E, U+2061..U+2064, U+206A..U+206F and U+FFF9..U+FFFB (alongside the existing U+FEFF / U+200B / U+2060 and bidi controls); surrogate pairs are checked by code point and pairs in U+E0000..U+E007F are dropped, while ordinary emoji and regional-indicator flags stay intact.
+* `ModImporter.safeName`: those line separators, invisible marks, zero-width characters and tag-character pairs are replaced with `_`.
+* `ModImporter.tagGet` rewritten as a sequential scanner: when locating the open tag it skips comments, CDATA blocks, `<?...?>`, `<!...>` and quoted attribute text (`tagEnd` handles `>` inside quotes), and the tag name must start at a valid name start character; the closing-tag search skips comments / CDATA / other tags too. Comments inside the value are dropped, CDATA stays verbatim, a plain `<` in text still reads, and a self-closing tag (even with attributes) returns empty.
+* `MapImporter.MapEntry.display` falls back to `cleanDisplay(code)`; the code and folder path in `MapImporter.describe`, the map row subtitle and the delete confirmation in `ModManagerActivity` all pass through `cleanDisplay`.
+* `LogStore.event` runs the message through `ModImporter.cleanDisplay`.
+* `PureTest` adds 16 checks: `tagGet` cross-element CDATA / attribute text / comment in value / plain less-than / comment marker in CDATA / self-closing with attribute / processing instruction, `cleanDisplay` separators / tag char / annotation and kept flag emoji, `safeName` separator / tag chars / zero-width space, `MapEntry.display` code fallback.
+
+**Result**: `test/run.ps1` all green (`PureTest` 186, `ModPackTest` 543, `TakeoverTest` 50); `build.ps1` -> BUILD OK (`classes.dex` 210020 bytes, APK 593,022,435 bytes / 565.6 MB, SHA-256 `696F9AF3F47A9FC93A642CE51930EDE10986AD690C3B782C13A8E16FA6CBCF16`); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0). Version remains `0.2.0`, not committed.
+
+---
+
+## Round 25: adversarial text pass, continued -- state-file BOMs, map text, dialog details, locale casing
+
+**Problem**: the user asked to keep researching. Sweeping the text edges left over from round 24 turned up more real defects:
+
+* **A BOM broke the first line of state files**: `ModImporter.readText` / `MapImporter.readText` did not strip a UTF-8 BOM. When `.ffm-enabled`, `.ffm-order`, `CustomMapCodeNames.txt`, `.ffm-map-order`, `.ffm-meta` or legacy `mod.txt` / `mod.json` was saved as "UTF-8 with BOM" by a Windows editor, the first line gained U+FEFF: the first enabled key no longer matched (read as disabled), the saved map order dropped its first code, the first `.ffm-meta` line (`id=`) was ignored; `writeCodes` was worse — the BOM line failed `firstCode` and fell into comments while a fresh code line was appended, duplicating the code.
+* **`writeCodes` added a blank line on every rewrite**: `text.split("\n", -1)` turned the empty string after the trailing newline into a content line, and the writer appended `\n` to every line, so each save (enable / disable / drag reorder) grew `CustomMapCodeNames.txt` by one trailing blank line.
+* **Map names could still be spoofed by loose tags**: `MapImporter.mapName` used its own `<name[^>]*>\s*([^<]*)` regex, which did not skip XML comments (`<!-- <name>Fake</name> -->` was taken as the name), matched prefix tags such as `<names>` / `<namespace>`, and failed on `<name><![CDATA[...]]></name>`.
+* **Dialog and report details were still raw**: `showErrorDialog`, `showReportDialog`, the batch import report, `ModImportActivity.describe`, detail-page `addKv` (archive name, version strings), overlay lines and the doc list language / file subline concatenated raw strings. Zip entry names (`normEntry` follows section 4.2 path rules but does not reject control characters) or provider file names with U+202E and friends could reverse or hide text inside error boxes and member lists.
+* **Overlay report columns truncated at a tab**: `overlayOverrides` used `split("\t")` and took four columns, so a tab inside a relative path cut the path column; a trailing `\r` was not removed either.
+* **Locale-sensitive upper-casing used the system locale**: `Ui.sectionHeader`'s `toUpperCase()` (no Locale), `Ui.flatButton` / tab bar `setAllCaps(true)` and the snackbar action's `toUpperCase(Locale.getDefault())` all upper-cased with the system locale instead of the selected UI language. A Turkish system locale dotted the `İ` in English labels, and an English system with the Turkish UI turned the dotted `i` in Turkish buttons into dotless `I`. `L10n.set(null, tag)` also returned before clearing the string cache.
+
+**Fix**:
+
+* `ModImporter` gains package-level `stripBom(String)`; `ModImporter.readText` and `MapImporter.readText` strip a BOM after decoding. `writeCodes` moved to the pure `rewriteCodes(text, want)` (strips BOM, treats the trailing newline as a terminator rather than a blank line, keeps comment / blank lines in place, skips duplicate wanted codes, normalises case); `readCodes` / `readOrder` moved to pure `parseCodes` / `parseOrder`.
+* `MapImporter.mapName` now calls `ModImporter.tagGet(t, "name")` (skips comments, handles attributes / CDATA / entities, rejects prefix tags, cleans display); old `NAME_TAG` removed.
+* `ModManagerActivity`: detail and member labels in `showErrorDialog` / `showReportDialog` / batch reports, every `addKv` metadata value, overlay paths, version strings in rows and `keyDisplay`, and the doc list `lang` / `file` subline go through `cleanDisplay`; report warning codes are trimmed. `ModImportActivity.describe` cleans archive names, member labels and details too.
+* `ModImporter.overlayOverrides` uses `split("\t", 4)` and strips a trailing `\r`.
+* `L10n` adds `activeLocale()` (selected language, else the system locale) and `set()` clears `strCache` before any early return; `Ui` adds `caps(String)`, used by `sectionHeader` / `flatButton` / tab labels / snackbar actions instead of `setAllCaps` and the default Locale.
+* `PureTest` adds 13 checks: `stripBom`, `parseCodes` / `parseOrder` BOM and duplicates, `rewriteCodes` comments / single blank line / trailing newline stability / second pass / adding a missing code, `mapName` comment + `<names>` prefix + CDATA + bidi, overlay path with a tab.
+
+**Result**: `test/run.ps1` all green (`PureTest` 170, `ModPackTest` 543, `TakeoverTest` 50); `build.ps1` -> BUILD OK (`classes.dex` 208536 bytes, APK 593,022,435 bytes / 565.6 MB, SHA-256 `2A9C0DBF9C0F17659827E74A563291AF0476FD749A048602AC730D426055603F`); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, 304 `ffm_` resources). Version remains `0.2.0`, not committed.
+
+---
+
+## Round 24: adversarial text pass -- spaces eaten by aapt2, Indonesian/Hebrew fallback, metadata parsing
+
+**Problem**: the user asked to keep hunting bugs adversarially, especially around text. Sweeping the localisation generator, string resources, TOML/JSON/XML readers, file names and UI display turned up several real defects:
+
+* **aapt2 trims and collapses spaces**: unquoted `<string>` values lose leading/trailing spaces and squeeze space runs into one. `Installed mods: ` (with a deliberate trailing space in the table) compiled to `Installed mods:`, so the stats bar rendered `Installed mods:3   Total size:1.2 MB`; the double-space separators in reports were flattened too. A minimal `aapt2 compile/link` test confirmed `\u0020` and `"..."` survive while plain spaces and raw tabs do not.
+* **`id` / `he` always fell back to English**: Java's `Locale("id")` maps to the legacy code `in` and `Locale("he")` to `iw`; resource matching then looks in `values-in` / `values-iw`, but `gen_l10n.py` only wrote `values-id` / `values-he` and had no `ffm_*` entries there (the original APK's `values-in`/`values-iw` belong to the game's own strings). `aapt2 dump resources` showed `ffm_mm_title` had no `(in)`/`(iw)` configuration.
+* **`tf()` formatted numbers with `Locale.getDefault()`**: under Arabic/Persian system locales `%d` produced Arabic-Indic digits while counts concatenated by Java stayed Western, mixing numeral systems on one line.
+* **Map details used missing localisation keys**: `MapImporter.describe` referenced `map_code`, `map_dir`, `map_files`, `map_state`, `map_codesfile`, `map_state_missing`, none of which existed, so every language showed hard-coded English fallbacks.
+* **Naive legacy `mod.json` / `mod.txt` parsing**: `jsonGet` ended a value at the first `"` (truncating at `\"`), did not decode `\uXXXX` or `\n`, and could pick a `"name": ...` quoted inside a description; `tagGet` only matched a bare `<name>` without attributes and ignored CDATA/entities/comments; `writeIndex`'s `esc` only escaped `\` and `"`, so a newline in a legacy name produced invalid JSON.
+* **Display could be hijacked by bidi controls**: U+202E overrides, zero-width characters and C0/C1 controls in metadata names/descriptions, map names, doc titles and link titles reached the UI verbatim; `safeName` and the library-key `substring(0, 48)` truncation could also split a surrogate pair (emoji).
+* Smaller items: `ModPack.readDoc` showed a UTF-8 BOM as the first character of docs; `compareNumeric` compared by length without stripping leading zeros, treating `1.02` and `1.2` as different.
+
+**Fix**:
+
+* `gen_l10n.py`: `android_escape` emits boundary spaces and runs longer than one as `\u0020`, and escapes tabs/CR/control/bidi characters; `id` writes both `values-id` and `values-in`, `he` writes `values-he` and `values-iw`. Build-time validation now compares `%` placeholders against English for every language (positions + conversions, no mixed indexed/automatic, contiguous positions, no stray `%`), rejects control/bidi characters in tables, scans `tf(...)` / ternary keys / `t(c, "key")`, requires an `mm_err_*`/`mm_warn_*` key for every `ModPack` `ERR_*`/`WARN_*` code, and fails keys with placeholders not passed through `tf()`. Added the six map keys to round 10 (translated in zh-rCN, zh-rTW, ja, ko, ru; 304 keys total).
+* `ModManagerActivity.tf` / `ModImportActivity.tf` format with `Locale.US`.
+* `ModImporter.jsonGet` is now a character-level JSON string scanner that decodes escapes and ignores key names inside string values; `tagGet` handles attributes, CDATA, comments, nested tags, entities and numeric references and rejects prefixes like `<namespace>`; `MapImporter.mapName` decodes entities too. `esc` escapes control characters and U+2028/U+2029.
+* New `ModImporter.cleanDisplay` (drops bidi overrides/isolates, zero-width space, word joiner and U+FEFF; controls become spaces; lone surrogates become U+FFFD) is applied to mod names/descriptions, map names, doc titles, link titles and `label()`; `safeName` replaces C0/C1 and bidi controls and strips trailing dots; new surrogate-safe `cut()` replaces the 48/100-char truncations.
+* `readDoc` strips the BOM; `compareNumeric` strips leading zeros. `PureTest` adds 22 adversarial text cases (jsonGet escapes/spoofed key, tagGet attributes/CDATA/entities/comments, cleanDisplay/safeName/cut, esc, xmlDecode, doc BOM, leading-zero version compare).
+
+**Result**: `PureTest` 157 + `ModPackTest` 543 + `TakeoverTest` 50 all green; `build.ps1` -> BUILD OK (`classes.dex` 207812 bytes, APK 565.5 MB / 593,018,339 bytes); `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, 304 `ffm_` resources); `aapt2 dump resources` confirms `ffm_mm_mods_count` compiled to `"Installed mods: "` (trailing space kept), report double spaces kept and `ffm_mm_title` now has `(id)`/`(in)`/`(he)`/`(iw)` configurations. Version remains `0.2.0`, not committed.
+
+---
+
+## Round 23: launch gate -- the manager opens before any `.so` is loaded
+
+**Problem**: the user asked whether the manager really opens before the `.so` runs; it did not.
+The old entry `MyGame` extended `SDLActivity`: its `onCreate` called `super.onCreate` first,
+which loaded `SDL2*` and `libmain.so` and started the native thread before the manager appeared,
+so the game already ran with the old `Mod/` setup. The launch takeover was effectively empty.
+
+**Fix** (launch gate `ModGateActivity`):
+
+* New `ModGateActivity` (plain `Activity`, `MAIN`/`LAUNCHER`): `onCreate` only logs, installs the
+  crash hook and calls `Takeover.onBoot()`; no `.so` is loaded. Takeover decision ->
+  `startActivity(ModManagerActivity)` + `finish()`; game decision -> `startGame()`. `startGame()`
+  starts the game's own `com.windowsgames.firefight.MyGame` by class name
+  (`Intent.setClassName`). The manager sources no longer reference `SDLActivity`; the
+  compile-time stub `core/stub/org/libsdl/app/SDLActivity.java` is gone.
+* The patch no longer replaces or deletes the game's `MyGame.smali` (`patch_worktree.py` restores
+  it from `core/backup/MyGame.smali.orig` when missing); the manifest's launcher entry is renamed
+  to `ModGateActivity` and the original `MyGame` stays as an `exported="false"` activity that
+  only the gate or the manager can start.
+* `MyGame.rootOfStatic` moved to the new `Sandbox.rootOf` (the game's own `MyGame` has no such
+  static); the takeover markers, `Takeover` decision table and 50 `TakeoverTest` checks are
+  unchanged.
+* "Start game" in the manager (overflow menu or Back, dirty or not) no longer shows the
+  "Restart now" dialog, no longer writes `.ffm-skip-takeover` and no longer calls `killProcess`:
+  it calls `ModGateActivity.startGame()` directly. The `.so` is loaded for the first time at that
+  point, and `libmain.so` reads the final `Mod/` overlay. A manager UI failure also falls back
+  to starting the game directly.
+* A new gate in a process where the game already ran skips the takeover and starts the game
+  directly, so SDL2 is never initialised twice in one process.
+* Toolchain: `build.ps1` is 7 steps (no stub compile, `[2/7]` runs `patch_worktree.py`);
+  `verify_apk.ps1` G5 checks `launchable-activity=ModGateActivity`, G6 checks the injected dex
+  contains `ModGateActivity`/`Sandbox` and not `MyGame` (no shadowing), G9 checks all four
+  activities; `smoke_test.ps1` starts `ModGateActivity`; `test/run.ps1` needs no stub.
+
+**Verified**: `test/run.ps1` all green (PureTest 119, ModPackTest 543, TakeoverTest 50);
+`build.ps1` succeeded and `verify_apk.ps1` PASS; on emulator `emulator-5606`: after tapping the
+icon the focused activity is `ModManagerActivity` and logcat has no `SDL`/`libmain.so` line until
+"Start game" is tapped; tapping it logs `manager 0.2.0 start game` -> `game launch sent` ->
+`manager paused`, then `SDL: onCreate()` and `Load .../libmain.so ... ok`; after a force-stop the
+next launch opens the manager again.
+
+---
+
+## Round 22: 0.2.2 -- theme `#858177`, look fixes and predictive back
+
+**Problem**: after the 0.2.1 delivery the user said the UI looked odd and asked for the theme
+colour `#858177`. What looked odd: (1) every size under 1 MB showed `0.0 MB` (`ModImporter.mb`
+always printed megabytes with one decimal); (2) the details page warned `Game version: The running
+game is 13.4.1, newer than this mod supports (13.2.0)` for a mod that declares no `min`/`max` --
+0.2.1 fell back to `target`, while package spec 0.2.0 section 6.3 says "When `min` or `max` is
+absent, no bound on that side is declared"; (3) the extension icon was a thin U-shaped outline
+that read as a missing-image placeholder; (4) the tab indicator used `accent` while the tab text
+used `primaryDark`; (5) the three chip colours were too loud. The emulator walkthrough also found
+that Android 16 (targetSdk 36) enables predictive back by default, which bypasses
+`onBackPressed()`, so Back on a details page finished the whole manager.
+
+**Fix**:
+* `Theme.java` rewritten for the `#858177` grey-olive family: light toolbar/primary/fab `#858177`,
+  primaryDark/accent `#625E54`, iconBg `#E5E3DA` / iconFg `#625E54`, chip `#EDEBE2`/`#5A5646`,
+  chipOk `#E6EADF`/`#4C5940`, chipMissing `#F3E6E1`/`#8A4B3A`, selectedBg `#EDEBE2`, switchTrackOn
+  `0x80858177`, snackbarAction `#D6D2C5`; dark toolbar `#514E46`, primary/primaryDark/accent/fab
+  `#B5B1A4`, iconBg `#3A3833` / iconFg `#C7C3B6`, chip `#3B3934`/`#DAD6C9`, chipOk
+  `#343C2F`/`#BBC8AB`, chipMissing `#4B3531`/`#E8B4A5`. The tab indicator now uses `primaryDark`.
+* `ModImporter.mb` formats adaptively: `N B` / `%.1f KB` / `%.1f MB` / `%.2f GB`.
+* `MdIcons.EXTENSION` is a solid Material `extension` puzzle path.
+* `ModPack.gameCompatibility` only compares a declared `min` / `max` (never `target`);
+  `gameCompatRange(min, max)` returns `min ~ max` / `min+` / `<= max` / empty.
+* `patch_worktree.py` and the worktree manifest set `android:enableOnBackInvokedCallback="false"`
+  on both manager activities; `verify_apk.ps1` G9 checks the attribute.
+* `PureTest` got `testGameCompat` rewritten to 17 cases and `testHumanSize` with 8 (119 total);
+  the version was then written `0.2.2` / `ffm-0.2.2` (now unified as `0.2.0` / `ffm-0.2.0`).
+
+**Verified**: `PureTest` 119/119, `ModPackTest` 543/543, `TakeoverTest` 50/50, `verify_apk.ps1`
+PASS; on `Pixel_9_API_36` (emulator-5606): the 7-mod list shows adaptive sizes `334 B` / `79 B` /
+`42 B` / `892 B`, the puzzle icon and the grey-olive palette; Alpha details carry no version
+warning; the imported `delta.bounds` (min 13.0 / max 13.3.0) warns `13.0 ~ 13.3.0`, `echo.bounds`
+(min 13.5.0) warns `13.5.0+`; Back on a details page returns to the list; the dark palette works.
+
+---
+
+## Round 21: 0.2.1 -- status bar on Android 16, overlay report, update notice, batch import, `.ffmods` entry
+
+**Problem**: on the API 36 emulator the status bar icons were invisible (white on the light
+background) because `setStatusBarColor` is ignored under forced edge-to-edge; stacking mods gave
+no per-file view of which mod overwrote which; re-importing a mod silently replaced it; the file
+picker accepted one archive at a time; `.ffmods` bundles were not offered to `ModImportActivity`;
+DocumentsUI returned a document id (`msf:40`) as the last path segment, which leaked into archive
+names and legacy library keys; the list walked every mod directory on each render; the SHOULD
+gesture of package spec 0.2.0 (game version outside `game_version` range) was still missing.
+
+**Fix**:
+* `ModManagerActivity` tracks top window inset and paints the root `FrameLayout` with a
+  `LayerDrawable` (toolbar orange on top for `insetTop` px, theme background below); `applySystemBars`
+  sets `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` and only sets `LIGHT_NAVIGATION_BAR` for the light theme,
+  in `onCreate` and every `rebuildUi()`.
+* `ModImporter.rebuildOverlayLocked` computes a signature of the enabled slot sequence plus each
+  payload/meta size & mtime; skips the copy when `Mod/` exists and the signature matches
+  `.ffm-overlay`; otherwise rewrites `Mod/` and the report `O<TAB>loser<TAB>winner<TAB>relPath`.
+  `overlayOverrides()` / `overlayCounts()` feed chips in mod rows and a FILE OVERRIDES block in the
+  details page (up to 8 rows, `… +N`).
+* `ImportOutcome` / `MemberReport` carry `replaced/oldVersion/newVersion`, the manager shows
+  `Updated: old -> new` in the snackbar, the member rows and the batch report; `ModImportActivity`
+  got the same logic with a localized dialog.
+* `pick()` sets `EXTRA_ALLOW_MULTIPLE` for mods; up to 20 URIs are imported in order and summarized
+  in one report (`Installed N · warnings N · rejected N`, updates, failures).
+* `patch_worktree.py` adds `.ffmods` content/file VIEW filters; `ModImportActivity` accepts
+  `getData`, `ClipData` and `EXTRA_STREAM` lists (deduplicated, at most 32).
+* `displayName(Uri)` and `fileName(Uri)` query `OpenableColumns.DISPLAY_NAME` before falling back
+  to `getLastPathSegment()`.
+* `.ffm-meta` gains `bytes=`; `ModEntry` caches `files`/`bytes` (`statsCached`) and `addSlots`
+  reuses them instead of walking each mod directory.
+* `ModPack.gameCompatibility` / `gameCompatRange` + `gameVersionName()` (own package `versionName`)
+  show a warning card on the details page when the running game is outside the min/max range.
+* Search inputs debounce 150 ms; l10n round 10 adds 15 keys (298 total); the version was then written `0.2.1` / `ffm-0.2.1` (now unified as `0.2.0` / `ffm-0.2.0`).
+
+**Verified**: `PureTest` 105/105, `ModPackTest` 543/543, `TakeoverTest` 50/50, `verify_apk.ps1`
+PASS; on `Pixel_9_API_36` (emulator-5606): orange status bar with visible icons, chips and FILE
+OVERRIDES after enabling Alpha + Bravo, upgrade Bravo 2.0.0 → 2.1.0, multi-select batch import of
+`UpgradeBravo.ffmod` + `TwoPack.ffmods` with batch report, VIEW intents for `.ffmod` and `.ffmods`,
+game-version warning for Alpha (target 13.2.0 vs running 13.4.1).
+
+---
+
+## Round 20: 0.2.0 -- package specification 0.2.0, Material 1.x UI, list order as load order and prerequisites
+
+**Goal**: take the manager from 0.1.4 to 0.2.0: a 0.2.0 reader for the mod package specification
+(multi-member bundles, streamed archive access, new limits and error/warning codes, `requires`
+metadata, import reports); a circa-2016 Material Design UI; and one rule for mods and maps --
+the list order is the final load order, enabled mods are stacked into `Mod/` in that order, and
+`requires` prerequisites are handled automatically when enabling, disabling or deleting.
+
+**Archives and specification (A line)**
+
+* New `ArchiveSource`: parses the central directory itself (Zip64 included) over `of(byte[])` or
+  `of(File)`; `listing()` validates everything first (4096 entries, 32 members, 256 MiB per entry,
+  512 MiB total, ratio 100, metadata 512 KiB, encryption, method, symlinks, duplicate paths) and
+  `open()` then streams an entry. The old sequential `ZipInputStream` scan could not see the
+  central directory or validate before extracting, which is why the reader was rewritten.
+* New `BundleReader`: one archive may hold up to 32 members (`Mod/` or metadata -> package member;
+  plain `mod.txt` -> legacy member; other folders ignored); each member goes through
+  `ModPack.inspectPackage()`, and a duplicate `id` gives the later member `dup_id`.
+* `ModPack.classify()` implements section 10.2: top level `Mod/` or metadata -> one package; top
+  level `mod.txt` -> root-payload legacy package; top-level folders -> bundle; otherwise the
+  unique folder with `mod.txt` at any depth -> legacy package; else `nomodtxt`. So a single-folder
+  archive (`SomePack/mod.txt`) is now a one-member bundle and a stray `mod.txt` beside `Mod/` is
+  `conflict` -- the old `ModPackTest` assertions were rewritten and 0.2.0 cases added (`requires`,
+  `conflict`, bundle members and keys, duplicate ids, member isolation, bundle docs, 4096-entry /
+  32-member limits, declared-size `toobig`, file-backed `ArchiveSource`).
+* `ModPack.SUPPORTED_SPEC` is `0.2.0`; the default `spec_version` of a legacy package follows;
+  0.2.0 no longer warns `spec_newer`, the test uses `0.2.1`.
+
+**List model and dependencies (C line)**
+
+* `ModImporter`: `Mod-disabled/<key>/` keeps the full payload of every installed mod (enabled or
+  not); `Mod/` is a derived overlay rebuilt in list order -- a later mod overrides files of an
+  earlier one, written to `Mod.tmp_<ts>` then renamed. `.ffm-order` is the single order,
+  `.ffm-enabled` the enabled keys. The 0.1.4 one-enabled-at-a-time library is migrated on the
+  first `listSlots()`.
+* New `ModDeps` (plain Java): `resolveEnable` builds the DFS closure (prerequisites enabled first,
+  cycle chain reported), `normalize` moves prerequisites directly above enabled dependents, and
+  `dependentsOf` lists the still-enabled mods that depend on one. An enable that pulls in
+  prerequisites shows an undoable snackbar; disabling or deleting a depended-on mod asks first;
+  missing prerequisites or cycles are refused with an explanation.
+* Import keys: accepted `id`, otherwise `name_archiveBase` for spec packages or the archive base
+  for legacy members; multi-member bundles append `@<member dir>` (escaped per UTF-8 byte as
+  `%XX`, at most 64 chars, whole key at most 100; single-member bundles add nothing).
+  `escapeMember` first took the low two hex digits of UTF-16 units, which mangled CJK member
+  names; caught by tests and switched to UTF-8 bytes.
+* Fixed `installArchive` passing the archive name with its extension to `pairKey` on the single
+  package path (`Mini_mini.ffmod`); it now passes the base name without the extension.
+* `MapImporter` merged to one order: `.ffm-map-order` is the list order, and every change projects
+  the enabled maps in list order into `CustomMapCodeNames.txt` (comments and blank lines keep
+  their places).
+
+**UI (B line)**
+
+* New `Theme` (light / dark tokens, primary orange `#FF9800` / dark `#F57C00`, accent teal
+  `#009688`), new `MdIcons` (28 hand-drawn Material icons), rewritten `Ui` (cards, ripples, round
+  icon badges, chips, switches, search bar, FAB, snackbar factory).
+* Rewritten `ModManagerActivity`: `FrameLayout` root + Toolbar + TabBar (Mods / Maps / About) +
+  ScrollView list + FAB + snackbar host; mod and map rows carry a drag handle, number, round icon
+  or thumbnail, prerequisite chips, switch and `⋮` menu; subpages with back navigation; bundle
+  import reports; new `l10n_round9.py` (43 keys, 283 in total, 16 languages complete).
+* Emulator walkthrough found the snackbar UNDO label hidden under the bottom-right FAB; the
+  `snackHost` bottom margin went from 8dp to 88dp (above the FAB), and after the rebuild UNDO is
+  fully visible and clickable.
+
+**Artifact and verification**
+
+* Tests: `PureTest` 74, `ModPackTest` 543, `TakeoverTest` 50 checks, all passing.
+* Build: `out/Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk`, 592,985,571 bytes (565.5 MB), SHA-256
+  `AC0DF99486863442D4F6D836FC93F5D332344ED8E4E8A89D42EE64B2390613A9`; `verify_apk.ps1`
+  `RESULT: PASS` (new G6 checks for `Theme/MdIcons/ArchiveSource/BundleReader/ModDeps` and G8
+  checks for the 0.2.0 string keys).
+* Emulator (`Pixel_9_API_36`, `emulator-5606`): cold launch takeover, a safe straight-into-game
+  boot after a forced kill; with three seeded mods the list order, prerequisite chips and
+  switches behave; enabling a dependent auto-enables its prerequisite and moves it directly
+  above; the `Mod/` overlay shows the later mod's file winning; the snackbar reads "Enabled X and
+  prerequisites" with a working UNDO (restores the previous state and the empty `Mod/`); turning
+  off a depended-on mod shows the "disable dependents too" dialog and disables both; the About
+  page shows `0.2.0 / ffm-0.2.0`; no crash in logcat.
+
+**Docs**: READMEs (zh / en), `mod-format` gains section 1.7 and the new single-order map text,
+`architecture` rewritten (zh / en), artifact names in `flow` / `deploy`, `CHANGELOG`
+`[0.2.0] - 2026-12-31`.
 
 ## Rounds 1-3: pure Java shell + three-tab manager
 
@@ -288,10 +653,11 @@ palette, with the text colours following it; (4) changes no longer raise a resta
 the manager through the top-right exit asks "restart the game to apply the change / back to the
 manager / exit the game" instead.
 
-**Why the restart flow changed**: with the previous flow the manager restarted the game process
-itself right after a change, and that relaunch left the sound engine dead -- after a restart the
-game loaded no music and no sound effects. 0.1.2 therefore never restarts anything: a change only
-marks the session dirty, and the user closes the manager and opens the game again.
+**Why the restart flow changed**: with the previous flow the manager launched `MyGame` again in
+the same process right after a change -- a second `MyGame` in one process means the SDL2 library
+(`SDLActivity`'s static native state and SDL thread) is initialised again, which broke SDL2: the
+game then loaded no music and no sound effects. 0.1.2 therefore never restarts anything: a change
+only marks the session dirty, and the user closes the manager and opens the game again.
 
 **How it was done**:
 
@@ -540,6 +906,49 @@ the repository testkey.
 
 ---
 
+## Round 18: direct launch takeover + crash guards + full logging
+
+**Request**: start taking the game launch over directly, avoid possible crashes, and add logs.
+
+**What changed**:
+
+* `MyGame`: the 0.1.4 prompt and its 15-second countdown are gone (`PROMPT_SECONDS`, `showPrompt`, `tick`, `promptText` removed). `onCreate` still calls `super.onCreate` first so the game initialises as usual, then `Takeover.onBoot()` decides: a normal launch calls `startActivity(ModManagerActivity)` from `ui.post` right away; a failed start only logs, drops the pending marker and lets the game continue. A recreated activity (`savedInstanceState != null`) or a process that already requested the takeover never stacks a second manager.
+* New class `Takeover` (plain Java, offline-testable): five marker files under the sandbox root plus the decision table.
+  - `.ffm-takeover`: written before starting the manager, removed by `managerReady()` once the manager built its UI; left behind = the last takeover never became ready.
+  - `.ffm-skip-takeover`: written by `requestStartGame()` on "Restart now"; the next launch of `MyGame` consumes it and goes straight into the game.
+  - `.ffm-manager-fg`: written in the manager's `onResume`, removed in `onPause`; left behind = the last session died while the manager was on screen.
+  - `.ffm-takeover-fails`: consecutive failure counter, reset by `managerReady()` (logged only, no permanent off switch).
+  - `.ffm-crash`: uncaught-exception text, copied into the next launch's log and removed.
+  - Decision: skip marker -> straight into the game and clear pending/fg/failures; fg or pending marker -> straight into the game (safe boot) and failures + 1; neither -> write pending and take over.
+* `ModManagerActivity`: the title-bar button label changes from `mm_exit_quit` to `mm_start_game` (Start game); `askExit()` finishes back to the already initialised game when nothing is dirty (log `close: game resumes`), and otherwise offers "Restart the game for the changes to take effect" + "Restart now" (`mm_restart_now`) / "Back to the manager"; `quitGame()` first calls `Takeover.requestStartGame()` to write the skip marker, then `finishAffinity()` and `killProcess`. `onCreate` wraps `setContentView/buildRoot/showTab/settleLayout` in one try/catch and on failure only logs and calls `finish()` (before, an exception in `showTab` etc. would have killed the whole game process); `onResume`/`onPause` keep the foreground marker; new `log()` helper.
+* Logging: one `log()` writes to both `LogStore` and logcat (tag `FFM`). `MyGame` logs the SDL init result, recreation flag, state dir, `boot decision: action=... reason=... fails=...`, manager start time / failure and `onDestroy`; the manager logs `manager ready in ... ms`, `manager resumed / paused`, the restart and skip markers; every launch opens a new log file, so `MyGame` copies the last crash text into the current log.
+* Crash hook: `MyGame` installs `Thread.setDefaultUncaughtExceptionHandler`; it first writes `FATAL uncaught exception on thread ...` with the stack (up to 3 causes x 8 frames, bounded to 3800 chars) to the log and to `.ffm-crash`, then hands the exception to the previous handler so the process ends as usual.
+* SDL2 constraint: `MyGame` is the `SDLActivity` (SDL2) host. The takeover never launches a second `MyGame` in the same process -- closing the manager with no pending change only calls `finish()`, and the one `MyGame` resumes through `onPause`/`onResume` (`pauseNativeThread`/`resumeNativeThread` state machine; this SDL2 starts its SDL thread lazily on the first resume with a ready surface); "Restart now" writes the marker, then `finishAffinity()` + `killProcess`, so the next launch is a new process with a fresh SDL2 init. `MyGame` logs the number of live SDLActivity instances as `liveSdl=` (decremented in `onDestroy`) and warns when it exceeds 1 -- the trap the old in-place restart fell into; `quitGame()` also logs when `killProcess` returns or throws.
+* Strings: new `l10n_round8.py` (`mm_start_game`, 28 languages) wired into `gen_l10n.py`; `mm_prompt_*` stay in the tables but are unused; `ffm_mm_start_game` added to the G8 key list of `verify_apk.ps1`.
+* Tests: new `core/tools/test/TakeoverTest.java` (50 checks) wired into `test/run.ps1`.
+* Docs: README (both languages), architecture / flow / deploy / history / project-layout under `docs/zh-CN` and `docs`, CHANGELOG and the ledger `Manager020Plan.zh.md` (section 4.9).
+
+**Result**: 75 class files, `classes4.dex` 137816 bytes; 240 keys, all 84 keys referenced by Java covered; `PureTest` 35 + `ModPackTest` 457 + `TakeoverTest` 50 all green; `build.ps1` -> BUILD OK; `verify_apk.ps1` -> RESULT: PASS (`ffm_mm_start_game` present, 240 `ffm_` resources, injected dex contains `Takeover` / `Takeover$Decision`); artifact `out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk` (592,866,787 bytes, 565.4 MB, testkey signed). Not run on a device (none connected): the on-device walkthrough of takeover / safe boot / straight-into-game is still open.
+---
+
+## Round 19: other optimisations (list filtering / localisation / logging / thumbnails)
+
+**Request**: other optimisations.
+
+**What changed**:
+
+* `ModManagerActivity`: the mod and map filters scan once and return the matching 0-based positions (`matchedSlots` / `matchedMaps`); a row's number is its position + 1, so the per-row `ModImporter.indexOfId` and `maps.indexOf` searches are gone, and the counter and the rows share one filter result (it used to scan twice per keystroke). The maps tab reads the load order once per build (`loadPos` / `loadTotal`) and each card looks its code up (`loadPosOf`) instead of calling `loadIndexOf`, which re-read the code table, listed the map folders and searched linearly for every card. `applyModFilter()` / `applyMapFilter()` do "filter -> update counter -> fill rows" in one place.
+* `Ui`: the light and dark palettes are shared constant arrays instead of a new `int[5]` per colour lookup; map thumbnails in `thumb()` go through a 4 MB `LruCache` keyed by path, last-modified stamp, byte size and pixel size, so typing in the search box or switching tabs no longer decodes every preview again.
+* `L10n`: `lookup()` caches name -> resource id and `t()` caches the resolved string for the current language; `init()` / `set()` clear the string cache when the language changes. The caches are `ConcurrentHashMap`s, so lookups no longer run `getIdentifier` every time.
+* `LogStore`: incremental append -- once the log file exists, `flush()` opens it with `FileOutputStream(file, true)` and writes only the new lines (`writtenLines` tracks how many were written) instead of rewriting the whole buffer on every event; one `SimpleDateFormat` is reused for timestamps.
+* `MapImporter`: `listedPresent` and `permuteList` use `HashSet` lookups and dedup instead of linear `List.contains`; `mapName` uses a static `NAME_TAG` pattern.
+* `ModImporter.applyOrder`: builds an id -> first position map once and places the entries in one pass instead of `indexOfId` + `ArrayList.remove` per order entry; two `PureTest` cases added (a repeated id is taken once, no order file keeps the read order).
+* `ModImportActivity`: the import thread closes its input stream in `finally`.
+
+**Result**: `PureTest` 37 + `ModPackTest` 457 + `TakeoverTest` 50 all green; `build.ps1` -> BUILD OK; `verify_apk.ps1` -> RESULT: PASS (G2..G9 all 0, `classes4.dex` 140744 bytes, 240 `ffm_` resources); artifact `out/Firefight-Mod-Manager-13.4.1-mgr0.1.4.apk` (592,870,883 bytes, 565.4 MB, testkey signature unchanged). Not run on a device.
+
+---
+
 ## Traps hit (quick reference)
 
 | Trap | Lesson |
@@ -548,6 +957,9 @@ the repository testkey.
 | The divider never drawn | `Ui.fill()` overwrites a widget's own `LayoutParams` with `WRAP_CONTENT`; such "sizing helpers" should either take explicit arguments or not be used |
 | `javac: incompatible types: int cannot be converted to String` | When a return type changes, go back and search the call sites |
 | `aapt2: unescaped apostrophe in string` | Escape `'`, `"`, newlines and leading `@`/`?` when generating XML strings (`android_escape()` in `gen_l10n.py`) |
+| Trailing / repeated spaces in string resources vanish in the APK | aapt2 trims leading/trailing spaces of unquoted `<string>` values and collapses runs; emit boundary/repeated spaces as `\u0020` |
+| Indonesian / Hebrew picked but still English | Java `Locale` maps `id` -> `in` and `he` -> `iw`; resource folders must also exist as `values-in` / `values-iw` |
+| Text regex only catching `t("key")` misses `tf(...)` and dynamic keys | Build-time checks must cover `tf(`, ternary keys and the `mm_err_`/`mm_warn_` constant tables |
 | apktool reports `Could not create framework directory` | Always pass `-p core/framework`; never let it write into the user directory |
 | A PowerShell script fails immediately with `PSSecurityException` | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` |
 | Build script using `$ErrorActionPreference = "Stop"` | Warnings that native commands (javac/d8) write to stderr are treated as terminating errors; use `Continue` + check `$LASTEXITCODE` |

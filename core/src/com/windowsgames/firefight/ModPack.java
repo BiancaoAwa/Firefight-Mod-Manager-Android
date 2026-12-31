@@ -37,7 +37,7 @@ import java.util.zip.ZipInputStream;
 public final class ModPack {
 
     /** Highest document version this reader supports (spec section 11). */
-    public static final String SUPPORTED_SPEC = "0.1.0";
+    public static final String SUPPORTED_SPEC = "0.2.0";
 
     public static final String META_TOML = "Mod_Information.toml";
     public static final String META_TOML_ALT = "ModInformation.toml";
@@ -48,8 +48,12 @@ public final class ModPack {
     public static final String ERR_BADNAME = "badname";
     public static final String ERR_SYMLINK = "symlink";
     public static final String ERR_DUPPATH = "duppath";
+    public static final String ERR_TOOMANY = "toomany";
+    public static final String ERR_TOOBIG = "toobig";
     public static final String ERR_NOMODTXT = "nomodtxt";
     public static final String ERR_NESTEDMOD = "nestedmod";
+    public static final String ERR_CONFLICT = "conflict";
+    /** Retired in spec 0.2.0 (bundles are read by BundleReader); kept for the single-package API. */
     public static final String ERR_BUNDLE = "bundle";
     public static final String ERR_BADMETA = "badmeta";
     public static final String ERR_BADVER = "badver";
@@ -67,6 +71,12 @@ public final class ModPack {
     public static final String WARN_LINK_URL = "link_url";
     public static final String WARN_NOLICENSE = "nolicense";
     public static final String WARN_NODOC = "nodoc";
+    public static final String WARN_DUP_ID = "dup_id";
+    public static final String WARN_BADREQ = "badreq";
+
+    public static final String KIND_PACKAGE = "package";
+    public static final String KIND_BUNDLE = "bundle";
+    public static final String KIND_REJECT = "reject";
 
     private static final Pattern ID_RE = Pattern.compile("^[a-z0-9][a-z0-9._-]{0,63}$");
     private static final Pattern VER_RE = Pattern.compile(
@@ -79,9 +89,51 @@ public final class ModPack {
     /** One archive entry (after the name rules of section 4.2). */
     public static final class Entry {
         public String name = "";
+        /** Entry name exactly as stored in the archive (used to open it through ZipFile). */
+        public String rawName = "";
         public boolean dir = false;
         /** Archiving-system metadata (__MACOSX/, ._*, .DS_Store, Thumbs.db, desktop.ini): not payload. */
         public boolean junk = false;
+        /** Declared uncompressed size from the central directory. */
+        public long size = 0;
+        public int method = 0;
+        /** Local header offset and compressed size from the central directory (raw entry reader). */
+        public long localOffset = -1;
+        public long compressedSize = -1;
+    }
+
+    /** One member of a bundle archive (spec 0.2.0 section 9.2). */
+    public static final class Member {
+        /** Top-level directory name of the member. */
+        public String dir = "";
+        /** Archive-relative package root: dir + "/". */
+        public String root = "";
+        /** True when the member has no Mod/ folder and no metadata: its payload is the member root. */
+        public boolean legacy = false;
+        public String payloadRoot = "";
+        public String modTxt = "";
+        /** Structural reject of this member (nomodtxt / conflict); "" when the layout is fine. */
+        public String error = "";
+        public String detail = "";
+    }
+
+    /** How the top level of an archive is laid out (section 10.2 of spec 0.2.0). */
+    public static final class Classification {
+        public String kind = KIND_REJECT;
+        /** Archive-level reject code, or the single package's structural reject. */
+        public String error = "";
+        public String detail = "";
+        /** Package: archive-relative package root, "" or "member/". */
+        public String root = "";
+        /** Package: false when the archive carries Mod/ or metadata at its top level. */
+        public boolean legacy = false;
+        public String payloadRoot = "";
+        public String modTxt = "";
+        public List<Member> members = new ArrayList<Member>();
+
+        public boolean isReject() {
+            return KIND_REJECT.equals(kind);
+        }
     }
 
     /** One DOCS page: the archive-relative path, the language tag and the display title. */
@@ -104,6 +156,8 @@ public final class ModPack {
         /** Exact archive name of the metadata file, or "". */
         public String metaName = "";
         public List<Entry> entries = new ArrayList<Entry>();
+        /** Archive-relative package root: "" for a single package, "member/" for a bundle member. */
+        public String root = "";
         /** Archive-relative payload prefix ending with '/', or "" for the archive root. */
         public String payloadRoot = "";
         /** Exact archive name of the mod.txt entry that defines the payload root. */
@@ -123,6 +177,8 @@ public final class ModPack {
         public String description = "";
         public List<Link> links = new ArrayList<Link>();
         public List<Doc> docs = new ArrayList<Doc>();
+        /** Entries of the metadata requires array (optional, spec 0.2.0). */
+        public List<String> requires = new ArrayList<String>();
         public List<String> warnings = new ArrayList<String>();
         public String error = "";
         public String detail = "";
@@ -262,168 +318,9 @@ public final class ModPack {
         return sl < 0 ? "" : norm.substring(0, sl + 1);
     }
 
-    // ---------------------------------------------------------------- raw zip directory
-
-    private static final class Raw {
-        String name;
-        int flags;
-        int method;
-        int host;
-        int mode;
-        long extAttrs;
-        long csize;
-        long usize;
-        long lho;
-        boolean dir;
-        boolean symlink;
-        boolean badType;
-    }
-
-    private static int u16(byte[] b, int p) {
-        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8);
-    }
-
-    private static long u32(byte[] b, int p) {
-        return ((long) (b[p] & 0xFF)) | ((long) (b[p + 1] & 0xFF) << 8)
-                | ((long) (b[p + 2] & 0xFF) << 16) | ((long) (b[p + 3] & 0xFF) << 24);
-    }
-
-    private static long u64(byte[] b, int p) {
-        return u32(b, p) | (u32(b, p + 4) << 32);
-    }
-
-    private static int findEocd(byte[] b) {
-        int min = Math.max(0, b.length - 22 - 65535);
-        for (int i = b.length - 22; i >= min; i--) {
-            if (b[i] == 0x50 && b[i + 1] == 0x4b && b[i + 2] == 0x05 && b[i + 3] == 0x06) {
-                int cl = u16(b, i + 20);
-                if (i + 22 + cl == b.length) {
-                    return i;
-                }
-            }
-        }
-        return -1;
-    }
-
-    /** Reads the central directory; null when the bytes are not a readable ZIP. */
-    private static List<Raw> readDirectory(byte[] b) {
-        if (b == null || b.length < 22) {
-            return null;
-        }
-        int e = findEocd(b);
-        if (e < 0) {
-            return null;
-        }
-        long total = u16(b, e + 10);
-        long cdSize = u32(b, e + 12);
-        long cdOff = u32(b, e + 16);
-        if (total == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOff == 0xFFFFFFFFL) {
-            int loc = e - 20;
-            if (loc < 0 || u32(b, loc) != 0x07064b50L) {
-                return null;
-            }
-            long z64 = u64(b, loc + 8);
-            if (z64 < 0 || z64 + 56 > b.length || u32(b, (int) z64) != 0x06064b50L) {
-                return null;
-            }
-            total = u64(b, (int) z64 + 32);
-            cdSize = u64(b, (int) z64 + 40);
-            cdOff = u64(b, (int) z64 + 48);
-        }
-        if (cdOff < 0 || cdSize < 0 || total < 0 || cdOff + cdSize > b.length) {
-            return null;
-        }
-        List<Raw> out = new ArrayList<Raw>();
-        long p = cdOff;
-        long end = cdOff + cdSize;
-        for (long k = 0; k < total; k++) {
-            if (p + 46 > end || u32(b, (int) p) != 0x02014b50L) {
-                return null;
-            }
-            int q = (int) p;
-            Raw r = new Raw();
-            int vm = u16(b, q + 4);
-            r.host = (vm >> 8) & 0xFF;
-            r.flags = u16(b, q + 8);
-            r.method = u16(b, q + 10);
-            r.csize = u32(b, q + 20);
-            r.usize = u32(b, q + 24);
-            int nlen = u16(b, q + 28);
-            int elen = u16(b, q + 30);
-            int clen = u16(b, q + 32);
-            r.extAttrs = u32(b, q + 38);
-            r.lho = u32(b, q + 42);
-            if (p + 46 + nlen + elen + clen > end) {
-                return null;
-            }
-            byte[] rawName = Arrays.copyOfRange(b, q + 46, q + 46 + nlen);
-            int x = q + 46 + nlen;
-            int xend = x + elen;
-            while (x + 4 <= xend) {
-                int id = u16(b, x);
-                int sz = u16(b, x + 2);
-                x += 4;
-                if (x + sz > xend) {
-                    break;
-                }
-                if (id == 0x0001) {
-                    int y = x;
-                    if (r.usize == 0xFFFFFFFFL && y + 8 <= x + sz) {
-                        r.usize = u64(b, y);
-                        y += 8;
-                    }
-                    if (r.csize == 0xFFFFFFFFL && y + 8 <= x + sz) {
-                        r.csize = u64(b, y);
-                        y += 8;
-                    }
-                    if (r.lho == 0xFFFFFFFFL && y + 8 <= x + sz) {
-                        r.lho = u64(b, y);
-                    }
-                }
-                x += sz;
-            }
-            if (r.lho < 0 || r.lho + 30 > b.length || u32(b, (int) r.lho) != 0x04034b50L) {
-                return null;
-            }
-            r.name = decodeName(rawName);
-            r.dir = r.name.endsWith("/") || (r.extAttrs & 0x10) != 0;
-            if (r.host == 3 || r.host == 19) {
-                r.mode = (int) ((r.extAttrs >>> 16) & 0xFFFF);
-                int type = r.mode & 0xF000;
-                if (type == 0xA000) {
-                    r.symlink = true;
-                } else if (type == 0x4000) {
-                    r.dir = true;
-                } else if (type != 0 && type != 0x8000) {
-                    r.badType = true;
-                }
-            }
-            out.add(r);
-            p += 46 + nlen + elen + clen;
-        }
-        return out;
-    }
-
-    /** Decodes an entry name: strict UTF-8 when the bytes are valid, else the code page fallback. */
-    private static String decodeName(byte[] raw) {
-        String s = strictUtf8(raw);
-        if (s != null) {
-            return s;
-        }
-        try {
-            return new String(raw, "IBM437");
-        } catch (Throwable t) {
-            try {
-                return new String(raw, "ISO-8859-1");
-            } catch (Throwable t2) {
-                return new String(raw);
-            }
-        }
-    }
-
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
-    private static String strictUtf8(byte[] raw) {
+    static String strictUtf8(byte[] raw) {
         try {
             CharsetDecoder dec = UTF8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
@@ -451,7 +348,7 @@ public final class ModPack {
     }
 
     /** Junk entries of the archiving system do not count when locating the payload (section 9). */
-    private static boolean isJunk(String norm, boolean dir) {
+    static boolean isJunk(String norm, boolean dir) {
         int len = norm.length();
         if (len > 0 && norm.charAt(len - 1) == '/') {
             len--;
@@ -474,28 +371,6 @@ public final class ModPack {
                 || regionCI(norm, baseStart, len, "desktop.ini");
     }
 
-    /** Reads one entry by its exact normalized name. */
-    private static byte[] readEntry(byte[] zip, String want, int cap) {
-        try {
-            ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(zip));
-            try {
-                ZipEntry ze;
-                while ((ze = zin.getNextEntry()) != null) {
-                    String norm = normEntry(ze.getName());
-                    if (want.equals(norm) && !ze.isDirectory() && !norm.endsWith("/")) {
-                        byte[] all = readAll(zin, cap + 1);
-                        return all.length > cap ? null : all;
-                    }
-                    zin.closeEntry();
-                }
-            } finally {
-                zin.close();
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
     private static byte[] readAll(InputStream in, int cap) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(cap + 1, 65536));
         byte[] buf = new byte[16384];
@@ -509,46 +384,66 @@ public final class ModPack {
         return bos.toByteArray();
     }
 
-    /** Root-level regular file named name (ASCII case-insensitive); exact spelling preferred. */
-    private static Entry pickRootFile(List<Entry> entries, String name, boolean exactOnly) {
+    /** Regular file directly inside pkgRoot matching name (ci); exact spelling preferred. */
+    private static Entry pickRootFile(List<Entry> entries, String pkgRoot, String name) {
         Entry ci = null;
         for (int k = 0; k < entries.size(); k++) {
             Entry e = entries.get(k);
-            if (e.dir || e.name.indexOf('/') >= 0) {
+            if (e.dir || e.junk) {
                 continue;
             }
-            if (name.equals(e.name)) {
+            if (!dirOf(e.name).equals(pkgRoot)) {
+                continue;
+            }
+            String base = baseNameOf(e.name);
+            if (name.equals(base)) {
                 return e;
             }
-            if (!exactOnly && ci == null && equalsCI(e.name, name)) {
+            if (ci == null && equalsCI(base, name)) {
                 ci = e;
             }
         }
         return ci;
     }
 
-    /** Root-level directory entry matching name (ci); exact segment preferred over a variant. */
-    private static String pickRootDir(List<Entry> entries, String name) {
+    /** Metadata file directly inside pkgRoot, or null. */
+    private static Entry pickMeta(List<Entry> entries, String pkgRoot) {
+        Entry meta = pickRootFile(entries, pkgRoot, META_TOML);
+        if (meta == null) {
+            meta = pickRootFile(entries, pkgRoot, META_TOML_ALT);
+        }
+        return meta;
+    }
+
+    /**
+     * Directory named name directly inside pkgRoot (ci); exact segment preferred over a variant.
+     * Returns the full archive prefix ending with '/' (e.g. "Mod/" or "member/Mod/"), or null.
+     */
+    private static String pickRootDir(List<Entry> entries, String pkgRoot, String name) {
         String exact = null;
         String ci = null;
         for (int k = 0; k < entries.size(); k++) {
             Entry e = entries.get(k);
-            String t = stripSlash(e.name);
-            if (t.length() == 0) {
+            if (e.junk || !e.name.startsWith(pkgRoot)) {
                 continue;
             }
-            String first = firstSeg(t);
-            boolean isDirLike = e.dir || t.indexOf('/') >= 0;
+            String rel = e.name.substring(pkgRoot.length());
+            if (rel.length() == 0) {
+                continue;
+            }
+            boolean isDirLike = e.dir || stripSlash(rel).indexOf('/') >= 0;
             if (!isDirLike) {
                 continue;
             }
+            String first = firstSeg(stripSlash(rel));
             if (name.equals(first)) {
                 exact = first;
             } else if (ci == null && equalsCI(first, name)) {
                 ci = first;
             }
         }
-        return exact != null ? exact : ci;
+        String seg = exact != null ? exact : ci;
+        return seg == null ? null : pkgRoot + seg + "/";
     }
 
     /** Regular file directly inside dirPrefix whose name matches name (ci); exact preferred. */
@@ -576,10 +471,6 @@ public final class ModPack {
         return ci;
     }
 
-    private static boolean isDirLike(Entry e) {
-        return e.dir || stripSlash(e.name).indexOf('/') >= 0;
-    }
-
     /** A directory named Mod inside the payload root (section 5 / section 10 "nested Mod/Mod/"). */
     private static boolean hasNestedMod(List<Entry> entries, String root) {
         for (int k = 0; k < entries.size(); k++) {
@@ -604,133 +495,303 @@ public final class ModPack {
         return false;
     }
 
-    /** Number of distinct directories that directly contain a regular mod.txt (junk ignored). */
-    private static int countModTxtDirs(List<Entry> entries) {
-        Set<String> dirs = new HashSet<String>();
+    /**
+     * Directories inside scope that directly contain a regular mod.txt (junk ignored), in
+     * archive order; the exact spelling "mod.txt" wins over a case variant in the same folder.
+     */
+    private static Map<String, String> modTxtDirs(List<Entry> entries, String scope) {
+        Map<String, String> dirs = new LinkedHashMap<String, String>();
         for (int k = 0; k < entries.size(); k++) {
             Entry e = entries.get(k);
-            if (e.dir || e.junk) {
+            if (e.dir || e.junk || !e.name.startsWith(scope)) {
                 continue;
             }
-            if (equalsCI(baseNameOf(e.name), "mod.txt")) {
-                dirs.add(dirOf(e.name));
+            String base = baseNameOf(e.name);
+            if (!equalsCI(base, "mod.txt")) {
+                continue;
+            }
+            String dir = dirOf(e.name);
+            String cur = dirs.get(dir);
+            if (cur == null || "mod.txt".equals(base)) {
+                dirs.put(dir, e.name);
             }
         }
-        return dirs.size();
+        return dirs;
+    }
+
+    private static int depthOf(String dir) {
+        int depth = 0;
+        for (int q = 0; q < dir.length(); q++) {
+            if (dir.charAt(q) == '/') {
+                depth++;
+            }
+        }
+        return depth;
+    }
+
+    private static int compareCodePoints(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ca = a.codePointAt(i);
+            int cb = b.codePointAt(j);
+            if (ca != cb) {
+                return ca < cb ? -1 : 1;
+            }
+            i += Character.charCount(ca);
+            j += Character.charCount(cb);
+        }
+        return (a.length() - i) - (b.length() - j);
+    }
+
+    /**
+     * Layout rules of section 10.2 within one package root: a Mod/ folder (payload root Mod/,
+     * a second folder with mod.txt is a conflict) or the unique shallowest folder that directly
+     * contains mod.txt. Fills out.payloadRoot / out.modTxt; on failure fills out.error/detail.
+     */
+    private static boolean analyzePackage(List<Entry> entries, String pkgRoot, Classification out) {
+        String modDir = pickRootDir(entries, pkgRoot, "Mod");
+        Map<String, String> dirs = modTxtDirs(entries, pkgRoot);
+        if (modDir != null) {
+            String mt = directFile(entries, modDir, "mod.txt");
+            if (mt == null) {
+                out.error = ERR_NOMODTXT;
+                out.detail = modDir + "mod.txt";
+                return false;
+            }
+            for (Map.Entry<String, String> d : dirs.entrySet()) {
+                if (!d.getKey().equals(modDir)) {
+                    out.error = ERR_CONFLICT;
+                    out.detail = d.getValue();
+                    return false;
+                }
+            }
+            out.payloadRoot = modDir;
+            out.modTxt = mt;
+            return true;
+        }
+        if (dirs.isEmpty()) {
+            out.error = ERR_NOMODTXT;
+            out.detail = "mod.txt";
+            return false;
+        }
+        String win = null;
+        String winMt = null;
+        int best = Integer.MAX_VALUE;
+        int ties = 0;
+        for (Map.Entry<String, String> d : dirs.entrySet()) {
+            int depth = depthOf(d.getKey());
+            if (depth < best) {
+                best = depth;
+                win = d.getKey();
+                winMt = d.getValue();
+                ties = 1;
+            } else if (depth == best) {
+                ties++;
+            }
+        }
+        if (win == null || ties != 1) {
+            out.error = ERR_NOMODTXT;
+            out.detail = "mod.txt";
+            return false;
+        }
+        out.payloadRoot = win;
+        out.modTxt = winMt;
+        return true;
+    }
+
+    /** Top-level directories of the archive (non-junk, dir-like entries), distinct, in archive order. */
+    private static List<String> topDirs(List<Entry> entries) {
+        List<String> out = new ArrayList<String>();
+        Set<String> seen = new HashSet<String>();
+        for (int k = 0; k < entries.size(); k++) {
+            Entry e = entries.get(k);
+            if (e.junk) {
+                continue;
+            }
+            String t = stripSlash(e.name);
+            boolean dirLike = e.dir || t.indexOf('/') >= 0;
+            if (!dirLike || t.length() == 0) {
+                continue;
+            }
+            String first = firstSeg(t);
+            if (first.length() == 0 || equalsCI(first, "__MACOSX")) {
+                continue;
+            }
+            if (seen.add(first)) {
+                out.add(first);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Classifies an archive by its top level (section 10.2, spec 0.2.0):
+     * 1) top level has Mod/ or a metadata file -> single package;
+     * 2) top level has mod.txt -> legacy package;
+     * 3) top level has one or more member folders -> bundle;
+     * 4) exactly one folder anywhere directly contains mod.txt -> legacy package;
+     * 5) reject.
+     */
+    public static Classification classify(List<Entry> entries) {
+        Classification cl = new Classification();
+        if (entries == null || entries.isEmpty()) {
+            cl.error = ERR_NOMODTXT;
+            cl.detail = "mod.txt";
+            return cl;
+        }
+        Entry rootMeta = pickMeta(entries, "");
+        String rootModDir = pickRootDir(entries, "", "Mod");
+        if (rootMeta != null || rootModDir != null) {
+            cl.kind = KIND_PACKAGE;
+            cl.root = "";
+            cl.legacy = rootMeta == null;
+            if (!analyzePackage(entries, "", cl)) {
+                cl.kind = KIND_REJECT;
+            }
+            return cl;
+        }
+        String rootMt = directFile(entries, "", "mod.txt");
+        if (rootMt != null) {
+            cl.kind = KIND_PACKAGE;
+            cl.root = "";
+            cl.legacy = true;
+            cl.payloadRoot = "";
+            cl.modTxt = rootMt;
+            return cl;
+        }
+        List<Member> members = new ArrayList<Member>();
+        List<String> tops = topDirs(entries);
+        for (int k = 0; k < tops.size(); k++) {
+            String dir = tops.get(k);
+            String root = dir + "/";
+            String md = pickRootDir(entries, root, "Mod");
+            boolean hasMeta = pickMeta(entries, root) != null;
+            String mt = directFile(entries, root, "mod.txt");
+            Member m = null;
+            if (md != null || hasMeta) {
+                m = new Member();
+                m.dir = dir;
+                m.root = root;
+                m.legacy = false;
+                Classification t = new Classification();
+                if (analyzePackage(entries, root, t)) {
+                    m.payloadRoot = t.payloadRoot;
+                    m.modTxt = t.modTxt;
+                } else {
+                    m.error = t.error;
+                    m.detail = t.detail;
+                }
+            } else if (mt != null) {
+                m = new Member();
+                m.dir = dir;
+                m.root = root;
+                m.legacy = true;
+                m.payloadRoot = root;
+                m.modTxt = mt;
+            }
+            if (m != null) {
+                members.add(m);
+            }
+        }
+        if (!members.isEmpty()) {
+            Collections.sort(members, new java.util.Comparator<Member>() {
+                public int compare(Member a, Member b) {
+                    return compareCodePoints(a.dir, b.dir);
+                }
+            });
+            if (members.size() > ArchiveSource.MAX_MEMBERS) {
+                cl.error = ERR_TOOMANY;
+                cl.detail = "";
+                return cl;
+            }
+            cl.kind = KIND_BUNDLE;
+            cl.members = members;
+            return cl;
+        }
+        cl.kind = KIND_PACKAGE;
+        cl.root = "";
+        cl.legacy = true;
+        if (!analyzePackage(entries, "", cl)) {
+            cl.kind = KIND_REJECT;
+            cl.detail = cl.detail;
+        }
+        return cl;
     }
 
     // ---------------------------------------------------------------- inspect
 
-    /** Inspects one archive: sections 4, 5, 6, 7 and 10 of the specification. */
-    public static Package inspect(byte[] zip) {
-        Package p = new Package();
+    /** Classifies the archive first; bundles are rejected with "bundle" (use BundleReader). */
+    public static Classification classify(byte[] zip) {
+        Classification cl = new Classification();
         if (zip == null || zip.length == 0) {
+            cl.error = ERR_BADZIP;
+            return cl;
+        }
+        ArchiveSource src = ArchiveSource.of(zip);
+        try {
+            ArchiveSource.Listing lst = src.listing();
+            if (!lst.ok()) {
+                cl.error = lst.error;
+                cl.detail = lst.detail;
+                return cl;
+            }
+            return classify(lst.entries);
+        } finally {
+            src.close();
+        }
+    }
+
+    /** Inspects one archive: sections 4, 5, 6, 7 and 10 of the specification (single package). */
+    public static Package inspect(byte[] zip) {
+        if (zip == null || zip.length == 0) {
+            return fail(new Package(), ERR_BADZIP, "");
+        }
+        ArchiveSource src = ArchiveSource.of(zip);
+        try {
+            return inspect(src);
+        } finally {
+            src.close();
+        }
+    }
+
+    /** Inspects a validated archive source as one package (0.1.0 packages and 0.2.0 too). */
+    public static Package inspect(ArchiveSource src) {
+        Package p = new Package();
+        if (src == null) {
             return fail(p, ERR_BADZIP, "");
         }
-        List<Raw> raw = readDirectory(zip);
-        if (raw == null) {
-            return fail(p, ERR_BADZIP, "");
+        ArchiveSource.Listing lst = src.listing();
+        if (!lst.ok()) {
+            return fail(p, lst.error, lst.detail);
         }
-        Set<String> keys = new HashSet<String>();
-        List<Entry> entries = new ArrayList<Entry>();
-        for (int k = 0; k < raw.size(); k++) {
-            Raw r = raw.get(k);
-            String norm = normEntry(r.name);
-            if (norm == null) {
-                return fail(p, ERR_BADNAME, r.name == null ? "" : r.name);
-            }
-            boolean enc = (r.flags & 0x41) != 0;
-            if (enc || (r.method != 0 && r.method != 8)) {
-                return fail(p, ERR_BADMETHOD, norm);
-            }
-            if (r.symlink) {
-                return fail(p, ERR_SYMLINK, norm);
-            }
-            if (r.badType) {
-                return fail(p, ERR_BADNAME, norm);
-            }
-            Entry e = new Entry();
-            e.name = norm;
-            e.dir = r.dir || norm.endsWith("/");
-            e.junk = isJunk(e.name, e.dir);
-            String key = stripSlash(e.name);
-            if (!keys.add(key)) {
-                return fail(p, ERR_DUPPATH, e.name);
-            }
-            entries.add(e);
-        }
+        List<Entry> entries = lst.entries;
         p.entries = entries;
         p.entryCount = entries.size();
-        if (entries.isEmpty()) {
-            return fail(p, ERR_NOMODTXT, "mod.txt");
+        Classification cl = classify(entries);
+        if (KIND_REJECT.equals(cl.kind)) {
+            return fail(p, cl.error, cl.detail);
         }
+        if (KIND_BUNDLE.equals(cl.kind)) {
+            return fail(p, ERR_BUNDLE, "");
+        }
+        return inspectPackage(src, entries, cl.root, cl.payloadRoot, cl.modTxt, cl.legacy, p);
+    }
 
-        // Section 9 step 2: payload root.
-        String modSeg = pickRootDir(entries, "Mod");
-        if (modSeg != null) {
-            String root = modSeg + "/";
-            String mt = directFile(entries, root, "mod.txt");
-            if (mt == null) {
-                return fail(p, ERR_NOMODTXT, root + "mod.txt");
-            }
-            p.modTxt = mt;
-            p.payloadRoot = root;
-            if (hasNestedMod(entries, root)) {
-                return fail(p, ERR_NESTEDMOD, root + "Mod/");
-            }
-            if (countModTxtDirs(entries) > 1) {
-                return fail(p, ERR_BUNDLE, "");
-            }
-        } else {
-            Map<String, String> dirs = new LinkedHashMap<String, String>();
-            for (int k = 0; k < entries.size(); k++) {
-                Entry e = entries.get(k);
-                if (e.dir || e.junk) {
-                    continue;
-                }
-                String base = baseNameOf(e.name);
-                if (!equalsCI(base, "mod.txt")) {
-                    continue;
-                }
-                String dir = dirOf(e.name);
-                String cur = dirs.get(dir);
-                if (cur == null || "mod.txt".equals(base)) {
-                    dirs.put(dir, e.name);
-                }
-            }
-            if (dirs.isEmpty()) {
-                return fail(p, ERR_NOMODTXT, "mod.txt");
-            }
-            String shallowest = "";
-            int bestDepth = Integer.MAX_VALUE;
-            for (String d : dirs.keySet()) {
-                int depth = 0;
-                for (int q = 0; q < d.length(); q++) {
-                    if (d.charAt(q) == '/') {
-                        depth++;
-                    }
-                }
-                if (depth < bestDepth) {
-                    bestDepth = depth;
-                    shallowest = d;
-                }
-            }
-            if (hasNestedMod(entries, shallowest)) {
-                return fail(p, ERR_NESTEDMOD, shallowest + "Mod/");
-            }
-            if (dirs.size() > 1) {
-                return fail(p, ERR_BUNDLE, "");
-            }
-            p.payloadRoot = shallowest;
-            p.modTxt = dirs.get(shallowest);
+    /**
+     * Validates one package (its metadata, docs, links and requires) inside pkgRoot. The
+     * payload root and mod.txt were resolved by the classification.
+     */
+    public static Package inspectPackage(ArchiveSource src, List<Entry> entries, String pkgRoot,
+            String payloadRoot, String modTxt, boolean legacy, Package p) {
+        p.root = pkgRoot;
+        p.payloadRoot = payloadRoot;
+        p.modTxt = modTxt;
+        if (hasNestedMod(entries, payloadRoot)) {
+            return fail(p, ERR_NESTEDMOD, payloadRoot + "Mod/");
         }
-
-        // Section 9 step 3: metadata file.
-        Entry meta = pickRootFile(entries, META_TOML, false);
-        if (meta == null) {
-            meta = pickRootFile(entries, META_TOML_ALT, false);
-        }
-        p.keep = collectKeep(entries, meta);
+        Entry meta = pickMeta(entries, pkgRoot);
+        p.keep = collectKeep(entries, pkgRoot, meta);
         if (meta == null) {
             warn(p, WARN_META_MISSING);
             p.specVersion = SUPPORTED_SPEC;
@@ -738,10 +799,15 @@ public final class ModPack {
         }
         p.spec = true;
         p.metaName = meta.name;
-
-        byte[] mb = readEntry(zip, meta.name, MAX_META_BYTES);
+        if (meta.size > ArchiveSource.MAX_META_BYTES) {
+            return fail(p, ERR_TOOBIG, meta.name);
+        }
+        byte[] mb = src.read(meta, ArchiveSource.MAX_META_BYTES);
         if (mb == null) {
             return fail(p, ERR_BADMETA, "read");
+        }
+        if (mb.length > ArchiveSource.MAX_META_BYTES) {
+            return fail(p, ERR_TOOBIG, meta.name);
         }
         if (mb.length >= 3 && (mb[0] & 0xFF) == 0xEF && (mb[1] & 0xFF) == 0xBB && (mb[2] & 0xFF) == 0xBF) {
             return fail(p, ERR_BADMETA, "bom");
@@ -754,29 +820,28 @@ public final class ModPack {
         if (m == null) {
             return fail(p, ERR_BADMETA, "toml");
         }
-        validate(p, m, entries);
+        validate(p, m, entries, pkgRoot);
         return p;
     }
 
-    private static List<String> collectKeep(List<Entry> entries, Entry meta) {
+    private static List<String> collectKeep(List<Entry> entries, String pkgRoot, Entry meta) {
         List<String> keep = new ArrayList<String>();
         if (meta != null) {
             keep.add(meta.name);
         }
-        Entry readme = pickRootFile(entries, "README.md", false);
+        Entry readme = pickRootFile(entries, pkgRoot, "README.md");
         if (readme != null && !keep.contains(readme.name)) {
             keep.add(readme.name);
         }
-        Entry lic = pickRootFile(entries, "LICENSE", false);
+        Entry lic = pickRootFile(entries, pkgRoot, "LICENSE");
         if (lic != null && !keep.contains(lic.name)) {
             keep.add(lic.name);
         }
-        String docsDir = pickRootDir(entries, "DOCS");
+        String docsDir = pickRootDir(entries, pkgRoot, "DOCS");
         if (docsDir != null) {
-            String prefix = docsDir + "/";
             for (int k = 0; k < entries.size(); k++) {
                 Entry e = entries.get(k);
-                if (!e.dir && !e.junk && e.name.startsWith(prefix) && !keep.contains(e.name)) {
+                if (!e.dir && !e.junk && e.name.startsWith(docsDir) && !keep.contains(e.name)) {
                     keep.add(e.name);
                 }
             }
@@ -787,12 +852,12 @@ public final class ModPack {
 
     // ---------------------------------------------------------------- section 10 validation
 
-    private static void validate(Package p, Map<String, Object> m, List<Entry> entries) {
+    private static void validate(Package p, Map<String, Object> m, List<Entry> entries, String pkgRoot) {
         // spec_version
         Object o = m.get("spec_version");
         if (o == null) {
             warn(p, WARN_SPEC_MISSING);
-            p.specVersion = SUPPORTED_SPEC;
+            p.specVersion = "0.1.0";
         } else if (!(o instanceof String) || !VER_RE.matcher((String) o).matches()) {
             fail(p, ERR_BADVER, "spec_version");
             return;
@@ -980,8 +1045,8 @@ public final class ModPack {
         Set<String> files = new HashSet<String>();
         for (int k = 0; k < entries.size(); k++) {
             Entry e = entries.get(k);
-            if (!e.dir) {
-                files.add(e.name);
+            if (!e.dir && !e.junk && e.name.startsWith(pkgRoot)) {
+                files.add(e.name.substring(pkgRoot.length()));
             }
         }
         o = m.get("docs");
@@ -1031,8 +1096,34 @@ public final class ModPack {
             }
         }
 
+        // requires (optional, spec 0.2.0): each entry a 1-64 char id; bad values are skipped
+        o = m.get("requires");
+        if (o != null) {
+            if (!(o instanceof List)) {
+                warn(p, WARN_BADREQ);
+            } else {
+                List<?> arr = (List<?>) o;
+                for (int k = 0; k < arr.size(); k++) {
+                    Object e = arr.get(k);
+                    if (!(e instanceof String)) {
+                        warn(p, WARN_BADREQ);
+                        continue;
+                    }
+                    String s = (String) e;
+                    int n = s.codePointCount(0, s.length());
+                    if (n < 1 || n > 64 || !ID_RE.matcher(s).matches()) {
+                        warn(p, WARN_BADREQ);
+                        continue;
+                    }
+                    if (!p.requires.contains(s)) {
+                        p.requires.add(s);
+                    }
+                }
+            }
+        }
+
         // license present but LICENSE absent
-        if (licensePresent && pickRootFile(entries, "LICENSE", false) == null) {
+        if (licensePresent && pickRootFile(entries, pkgRoot, "LICENSE") == null) {
             warn(p, WARN_NOLICENSE);
         }
     }
@@ -1091,11 +1182,86 @@ public final class ModPack {
         return compareGameVer(a, b);
     }
 
+    public static final String GAMEVER_OK = "";
+    public static final String GAMEVER_LOW = "low";
+    public static final String GAMEVER_HIGH = "high";
+
+    private static boolean isDottedInt(String s) {
+        if (s == null || s.length() == 0) {
+            return false;
+        }
+        boolean digit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '.') {
+                if (!digit) {
+                    return false;
+                }
+                digit = false;
+            } else if (ch >= '0' && ch <= '9') {
+                digit = true;
+            } else {
+                return false;
+            }
+        }
+        return digit;
+    }
+
+    /**
+     * Compares the running game version with the DECLARED game_version bounds of a package
+     * (spec 6.3 SHOULD, 0.2.2). Only min and max are bounds: when min or max is absent that side
+     * is simply not declared (spec: "When min or max is absent, no bound on that side is
+     * declared"), and target is the release the payload targets, not a bound. Returns
+     * GAMEVER_LOW, GAMEVER_HIGH or GAMEVER_OK when no bound is exceeded or cur is invalid.
+     * (0.2.1 wrongly fell back to target and warned on every mod older than the running game.)
+     */
+    public static String gameCompatibility(String target, String min, String max, String cur) {
+        if (!isDottedInt(cur)) {
+            return GAMEVER_OK;
+        }
+        if (isDottedInt(min) && compareGameVer(cur, min) < 0) {
+            return GAMEVER_LOW;
+        }
+        if (isDottedInt(max) && compareGameVer(cur, max) > 0) {
+            return GAMEVER_HIGH;
+        }
+        return GAMEVER_OK;
+    }
+
+    /**
+     * Human readable declared bounds of a package: "min ~ max" when both are declared,
+     * "min+" for a minimum only, "<= max" for a maximum only, "" when neither is declared.
+     */
+    public static String gameCompatRange(String min, String max) {
+        boolean hasLo = isDottedInt(min);
+        boolean hasHi = isDottedInt(max);
+        if (hasLo && hasHi) {
+            return min.equals(max) ? min : min + " ~ " + max;
+        }
+        if (hasLo) {
+            return min + "+";
+        }
+        if (hasHi) {
+            return "<= " + max;
+        }
+        return "";
+    }
+
     private static int compareNumeric(String p, String q) {
+        p = stripLeadingZeros(p);
+        q = stripLeadingZeros(q);
         if (p.length() != q.length()) {
             return p.length() < q.length() ? -1 : 1;
         }
         return p.compareTo(q);
+    }
+
+    private static String stripLeadingZeros(String s) {
+        int i = 0;
+        while (i < s.length() - 1 && s.charAt(i) == '0') {
+            i++;
+        }
+        return i == 0 ? s : s.substring(i);
     }
 
     static boolean isHttpsUrl(String s) {
@@ -1446,7 +1612,12 @@ public final class ModPack {
             FileInputStream in = new FileInputStream(f);
             try {
                 byte[] all = readAll(in, cap);
-                return new String(all, "UTF-8");
+                String s = new String(all, "UTF-8");
+                // A UTF-8 BOM is a file-encoding marker, not part of the document text.
+                if (s.length() > 0 && s.charAt(0) == '\uFEFF') {
+                    s = s.substring(1);
+                }
+                return s;
             } finally {
                 in.close();
             }

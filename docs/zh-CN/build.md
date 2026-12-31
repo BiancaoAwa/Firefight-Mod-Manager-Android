@@ -8,11 +8,11 @@
 | --- | --- |
 | `common.ps1` | 公共库：路径变量、工具链自动查找、框架/证书准备。其它脚本 `. "$PSScriptRoot\common.ps1"` 引它 |
 | `prepare_work.ps1` | 反编译游戏 APK → `core/work/v1341`，再打管理器补丁 |
-| `build.ps1` | 8 步构建：生成本地化 → 编译 → d8 → apktool 回编译 → 注入 dex → 对齐签名 |
+| `build.ps1` | 7 步构建：生成本地化 → 补丁工作树 → 编译 → d8 → apktool 回编译 → 注入 dex → 对齐签名 |
 | `verify_apk.ps1` | 静态验证 G1–G9，全通过打印 `RESULT: PASS` 并以 0 退出 |
 | `smoke_test.ps1` | 上机冒烟：`adb install -r` → 启动 → 截图 → 抓 logcat/崩溃/目录清单 |
-| `gen_l10n.py` | 合并七份文案表，生成 `res/values*/ffm_strings.xml`，校验键 |
-| `patch_worktree.py` | 对工作树做幂等补丁（清单 + jpg 不压缩 + 示例模组 + 删旧 MyGame.smali） |
+| `gen_l10n.py` | 合并文案表，生成 `res/values*/ffm_strings.xml`（含 `id`/`in` 与 `he`/`iw` 别名），校验键、占位符一致性、控制字符与 `ERR_*`/`WARN_*` 覆盖 |
+| `patch_worktree.py` | 对工作树做幂等补丁（清单加启动闸门 `ModGateActivity` + jpg 不压缩 + 示例模组 + 保留/还原游戏 MyGame.smali） |
 | `inject_dex.py` | 把 `classes.dex` 以 `classes4.dex` 追加进 APK（不重写既有条目） |
 | `verify_apk.py` | G2 的 zip 层检查（dex 数量、`.so` 是否仍 stored） |
 | `apk_grep.py` / `apk_list.py` | 排查用的 APK 内容检索/列表小工具 |
@@ -64,16 +64,16 @@ pwsh -File core/tools/verify_apk.ps1 [-Apk <file>] [-JdkHome <dir>] [-AndroidSdk
 ## 4. 一次成功的构建长什么样
 
 ```
-[0/8] 检查工具链 ...            JDK / android.jar / build-tools / apktool / python
-[1/8] 生成 res/values*/ffm_strings.xml     语种数: 28 (+ 默认英文)
+[0/7] 检查工具链 ...            JDK / android.jar / build-tools / apktool / python
+[1/7] 生成 res/values*/ffm_strings.xml     语种数: 28 (+ 默认英文)
                                             Java 实际引用的键: 89 个，全部已覆盖
-[2/8] 备份并移除旧 MyGame.smali            backup -> core/backup/MyGame.smali.orig (994 bytes)
-[3/8] javac 桩类（SDLActivity）
-[4/8] javac 管理器源码                     class 文件: 74
-[5/8] d8 -> classes.dex                    classes.dex: 132100 bytes
-[6/8] apktool 回编译工作树                 unsigned.apk: ≈564 MB
-[7/8] 注入 classes4.dex（append-only）     classes4.dex stored / stored-so-violations: 0
-[8/8] zipalign + apksigner                 signed: out\...apk (≈565 MB)
+[2/7] 补丁工作树（清单闸门 / 还原 MyGame.smali / 资产）
+
+[3/7] javac 管理器源码                     class 文件: 74
+[4/7] d8 -> classes.dex                    classes.dex: 132100 bytes
+[5/7] apktool 回编译工作树                 unsigned.apk: ≈564 MB
+[6/7] 注入 classes4.dex（append-only）     classes4.dex stored / stored-so-violations: 0
+[7/7] zipalign + apksigner                 signed: out\...apk (≈565 MB)
 === BUILD OK ===
 ```
 
@@ -89,7 +89,7 @@ pwsh -File core/tools/verify_apk.ps1 [-Apk <file>] [-JdkHome <dir>] [-AndroidSdk
 | G6 | `dexdump` 打印管理器 dex 的类表 |
 | G7 | 体积 |
 | G8 | `ffm_*` 资源进包、抽查 23 个键、中/日译文可查 |
-| G9 | 清单里有 `MyGame` / `ModManagerActivity` / `ModImportActivity` |
+| G9 | 清单里有 `ModGateActivity`（桌面入口）/ `MyGame` / `ModManagerActivity` / `ModImportActivity` |
 
 ## 5. 改文案 / 加语言的流程
 
@@ -100,12 +100,10 @@ pwsh -File core/tools/verify_apk.ps1 [-Apk <file>] [-JdkHome <dir>] [-AndroidSdk
    不通过就中止。动态拼接的键（`"mm_err_" + code`、`"mm_warn_" + code`）扫不到，要在该轮的
    英文表里直接定义。
 
-加语言：把该语种的字典加进 `l10n_round7.py`（或引入这些键的那一轮）；缺的键会自动回落英文
-（构建日志会打印 `values-<locale> 43/239 keys` 这样的覆盖率提示）。
+加语言：把该语种的字典加进 `l10n_round10.py`（或引入这些键的那一轮）；缺的键会自动回落英文
+（构建日志会打印 `values-<locale> 43/304 keys` 这样的覆盖率提示）。
 
-> 现状：共 239 个键。10 个主语种覆盖全部 239 个（`gen_l10n.py` 打印 `239/239`）；其余 18 个语种
-> 覆盖 228 个，第 7 轮新增的 11 个键回落英文。Java 实际引用 89 个键。后面几轮的译文由
-> 自动流程产生，尚未经母语者校对。
+> 现状：共 304 个键；Java 实际引用 117 个，全部已覆盖。译文由自动流程产生，尚未经母语者校对。
 
 ## 6. 常见问题
 

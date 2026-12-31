@@ -6,7 +6,7 @@
 
 ```
 Firefight-Mod-Manager-Android/
-├── core/        everything "code and data": sources, stub, packaged assets, scripts, build workspace
+├── core/        everything "code and data": sources, packaged assets, scripts, build workspace
 ├── docs/        all documentation
 ├── README.md    entry point
 ├── CHANGELOG.md release notes
@@ -23,13 +23,13 @@ under `docs/`. The only documentation entry point is `README.md`, which links in
 | Directory | Contents | Committed? |
 | --- | --- | --- |
 | `core/src/` | Manager Java sources (`com/windowsgames/firefight/*.java`) | ✅ |
-| `core/stub/` | Compile-time stub (`org/libsdl/app/SDLActivity.java`), never packaged | ✅ |
+| `core/stub/` | (removed) with the launch gate the manager sources no longer reference `SDLActivity`, so no compile-time stub is needed | — |
 | `core/assets/` | Assets shipped with the package (sample mods under `Mod/`) | ✅ |
 | `core/tools/` | All scripts (PowerShell + Python); `core/tools/test/` holds the offline JVM checks | ✅ |
 | `core/work/` | Decoded game worktree (`work/v1341/`) | ❌ generated, hundreds of MB |
 | `core/build/` | javac/d8/apktool intermediates | ❌ |
 | `core/framework/` | apktool framework file `1.apk` (can be extracted from the apktool jar) | ❌ |
-| `core/backup/` | Backups of replaced files such as the original `MyGame.smali` | ❌ (kept for reference, but it is local state) |
+| `core/backup/` | Backup of the game's original `MyGame.smali` (`patch_worktree.py` restores it into the worktree when missing) | ❌ (kept for reference, but it is local state) |
 | `core/keystore/testkey.jks` | The public AOSP testkey (alias/password `testkey`) used for test builds | ✅ |
 | `core/keystore/debug.keystore` | Auto-generated debug certificate | ❌ never commit |
 | `core/logs/` | Build/decode logs | ❌ |
@@ -57,7 +57,7 @@ manifest, the sample mods, removal of the old smali) are applied idempotently by
 | What you are adding | Where |
 | --- | --- |
 | A new manager screen / logic | `core/src/com/windowsgames/firefight/`, wire events in `ModManagerActivity` if needed |
-| A new UI string | `core/tools/l10n_round7.py` (the newest table), key name `ffm_mm_*` |
+| A new UI string | `core/tools/l10n_round8.py` (the newest table), key name `ffm_mm_*` |
 | A new build/verification step | `core/tools/`, PowerShell scripts take paths and toolchain from `common.ps1` |
 | A document | `docs/` (and `docs/zh-CN/`), plus a row in the README documentation table |
 | Sample data shipped in the package | `core/assets/` (synced into the worktree by `patch_worktree.py`) |

@@ -65,14 +65,18 @@ Write-Step "[3/4] self check"
 $manifest = Join-Path $WorkTree "AndroidManifest.xml"
 $okManifest = (Select-String -Path $manifest -Pattern "ModManagerActivity" -Quiet)
 $okImport = (Select-String -Path $manifest -Pattern "ModImportActivity" -Quiet)
-$leftover = Get-ChildItem $WorkTree -Recurse -Filter "MyGame.smali" -ErrorAction SilentlyContinue |
+$okGate = (Select-String -Path $manifest -Pattern 'android:name="com.windowsgames.firefight.ModGateActivity"' -Quiet)
+$okGame = (Select-String -Path $manifest -Pattern 'android:name="com.windowsgames.firefight.MyGame"' -Quiet)
+$gameSmali = Get-ChildItem $WorkTree -Recurse -Filter "MyGame.smali" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -like "*\smali*" }
-$okSmali = -not $leftover
+$okSmali = [bool]$gameSmali
+Write-Output "  ModGateActivity registered    : $okGate"
 Write-Output "  ModManagerActivity registered : $okManifest"
 Write-Output "  ModImportActivity registered  : $okImport"
-Write-Output "  old MyGame.smali removed     : $okSmali"
-if (-not ($okManifest -and $okImport)) { Fail "selfcheck" "the AndroidManifest.xml patch did not take effect" }
-if (-not $okSmali) { Fail "selfcheck" "an old MyGame.smali is still in the worktree: $($leftover.FullName -join ', ')" }
+Write-Output "  game MyGame activity present  : $okGame"
+Write-Output "  game MyGame.smali present     : $okSmali"
+if (-not ($okManifest -and $okImport -and $okGate -and $okGame)) { Fail "selfcheck" "the AndroidManifest.xml patch did not take effect" }
+if (-not $okSmali) { Fail "selfcheck" "the game's original MyGame.smali is missing from the worktree: $WorkTree" }
 
 Write-Step "[4/4] next step"
 Write-Output "  pwsh -File core/tools/build.ps1"

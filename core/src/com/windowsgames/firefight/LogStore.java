@@ -36,16 +36,32 @@ public final class LogStore {
     private static Uri uri = null;
     private static String shownPath = "";
     private static boolean ready = false;
+    /** Lines already written to the current sink; later events append only what is new. */
+    private static int writtenLines = 0;
+    private static SimpleDateFormat clock = null;
 
     private LogStore() {
     }
 
     private static String stamp() {
-        return new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
+        if (clock == null) {
+            clock = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+        }
+        return clock.format(new Date());
     }
 
     private static String newBaseName() {
         return PREFIX + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+    }
+
+    private static boolean usableDir(File d) {
+        if (d == null) {
+            return false;
+        }
+        if (!d.isDirectory() && !d.mkdirs()) {
+            return false;
+        }
+        return d.canWrite();
     }
 
     public static File publicDir(Context c) {
@@ -55,7 +71,7 @@ public final class LogStore {
                 return null;
             }
             File d = new File(new File(dl, DIR_NAME), c.getPackageName());
-            if (d.isDirectory() || d.mkdirs()) {
+            if (usableDir(d)) {
                 return d;
             }
         } catch (Throwable ignored) {
@@ -70,7 +86,7 @@ public final class LogStore {
                 return null;
             }
             File d = new File(new File(ext, DIR_NAME), c.getPackageName());
-            if (d.isDirectory() || d.mkdirs()) {
+            if (usableDir(d)) {
                 return d;
             }
         } catch (Throwable ignored) {
@@ -83,6 +99,7 @@ public final class LogStore {
             return;
         }
         baseName = newBaseName();
+        writtenLines = 0;
         File d = publicDir(c);
         if (d != null) {
             file = new File(d, baseName + ".txt");
@@ -93,19 +110,28 @@ public final class LogStore {
 
     public static synchronized void event(Context c, String msg) {
         try {
-            buffer.add(stamp() + "  " + msg);
+            // One clean line per event: file names from providers may carry line breaks or bidi controls.
+            buffer.add(stamp() + "  " + ModImporter.cleanDisplay(msg));
         } catch (Throwable ignored) {
             return;
         }
         flush(c);
     }
 
-    private static String joined() {
-        StringBuilder sb = new StringBuilder(buffer.size() * 64);
-        for (int i = 0; i < buffer.size(); i++) {
+    private static String joined(int from, int to) {
+        StringBuilder sb = new StringBuilder(Math.max(16, (to - from) * 64));
+        for (int i = from; i < to; i++) {
             sb.append(buffer.get(i)).append('\n');
         }
         return sb.toString();
+    }
+
+    private static byte[] raw(int from, int to) {
+        try {
+            return joined(from, to).getBytes("UTF-8");
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static void flush(Context c) {
@@ -113,32 +139,74 @@ public final class LogStore {
             return;
         }
         init(c);
-        String text = joined();
-        byte[] raw;
-        try {
-            raw = text.getBytes("UTF-8");
-        } catch (Throwable t) {
+        int total = buffer.size();
+        if (total == 0) {
+            return;
+        }
+        // Appending events one by one to a file we already wrote: write only the new lines
+        // instead of rewriting the whole buffer on every event.
+        if (file != null && writtenLines > 0 && writtenLines < total) {
+            byte[] tail = raw(writtenLines, total);
+            if (tail != null) {
+                FileOutputStream fos = null;
+                try {
+                    fos = new FileOutputStream(file, true);
+                    fos.write(tail);
+                    fos.close();
+                    fos = null;
+                    writtenLines = total;
+                    shownPath = file.getAbsolutePath();
+                    return;
+                } catch (Throwable t) {
+                    if (fos != null) {
+                        try {
+                            fos.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    file = null;
+                    writtenLines = 0;
+                }
+            }
+        }
+        if (file != null && writtenLines == total && ready) {
+            return;
+        }
+        byte[] all = raw(0, total);
+        if (all == null) {
             return;
         }
         if (file != null) {
+            FileOutputStream fos = null;
             try {
-                FileOutputStream fos = new FileOutputStream(file, false);
-                fos.write(raw);
+                fos = new FileOutputStream(file, false);
+                fos.write(all);
                 fos.close();
+                fos = null;
                 shownPath = file.getAbsolutePath();
+                writtenLines = total;
                 return;
             } catch (Throwable t) {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
                 file = null;
+                writtenLines = 0;
             }
         }
         if (uri != null) {
             try {
                 OutputStream os = c.getContentResolver().openOutputStream(uri, "wt");
-                os.write(raw);
+                os.write(all);
                 os.close();
+                writtenLines = total;
                 return;
             } catch (Throwable t) {
                 uri = null;
+                writtenLines = 0;
             }
         }
         if (Build.VERSION.SDK_INT >= 29) {
@@ -150,13 +218,35 @@ public final class LogStore {
                         Environment.DIRECTORY_DOWNLOADS + "/" + DIR_NAME + "/" + c.getPackageName());
                 Uri u = c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 if (u != null) {
-                    OutputStream os = c.getContentResolver().openOutputStream(u, "wt");
-                    if (os != null) {
-                        os.write(raw);
-                        os.close();
+                    boolean wrote = false;
+                    OutputStream os = null;
+                    try {
+                        os = c.getContentResolver().openOutputStream(u, "wt");
+                        if (os != null) {
+                            os.write(all);
+                            os.close();
+                            os = null;
+                            wrote = true;
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (os != null) {
+                            try {
+                                os.close();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    if (wrote) {
                         uri = u;
+                        writtenLines = total;
                         shownPath = "Download/" + DIR_NAME + "/" + c.getPackageName() + "/" + baseName + ".txt";
                         return;
+                    }
+                    // Do not leave an empty row behind when the stream could not be opened/written.
+                    try {
+                        c.getContentResolver().delete(u, null, null);
+                    } catch (Throwable ignored) {
                     }
                 }
             } catch (Throwable ignored) {
@@ -167,8 +257,15 @@ public final class LogStore {
             if (d != null) {
                 File f = new File(d, baseName + ".txt");
                 FileOutputStream fos = new FileOutputStream(f, false);
-                fos.write(raw);
-                fos.close();
+                try {
+                    fos.write(all);
+                } finally {
+                    fos.close();
+                }
+                // Keep using the fallback file as the sink so later events append only new lines
+                // instead of rewriting the whole buffer (or retrying MediaStore on every event).
+                file = f;
+                writtenLines = total;
                 shownPath = f.getAbsolutePath();
             }
         } catch (Throwable ignored) {
@@ -180,15 +277,20 @@ public final class LogStore {
         return shownPath == null ? "" : shownPath;
     }
 
-    public static void prune(Context c) {
+    public static synchronized void prune(Context c) {
         try {
-            File d = publicDir(c);
-            if (d == null) {
-                d = fallbackDir(c);
-            }
-            if (d == null) {
-                return;
-            }
+            // Prune both sinks: public logs and fallback logs accumulate independently.
+            pruneDir(publicDir(c));
+            pruneDir(fallbackDir(c));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void pruneDir(File d) {
+        if (d == null) {
+            return;
+        }
+        try {
             File[] all = d.listFiles();
             if (all == null) {
                 return;

@@ -110,16 +110,16 @@ Both samples have the same contents:
 ```
 
 These two are the original game's sample assets in the old `mod.json` form: they are not
-specification 0.1.0 packages (no `mod.txt`), and the manager's archive importer rejects them with
+specification 0.2.0 packages (no `mod.txt`), and the manager's archive importer rejects them with
 `nomodtxt`. To try the manager's import flow, build a package as described in 1.6.
 
 If you do not want the samples, delete `core/assets/Mod/` before running
 `prepare_work.ps1` (the script then skips that step).
 
-### 1.6 Mod packages (specification 0.1.0)
+### 1.6 Mod packages (specification 0.2.0)
 
 The manager reads archives as Firefight mod packages following the **published specification
-v0.1.0** (`docs/spec.md` of Firefight-Modpack-Specification is normative; this section lists how
+v0.2.0** (`docs/spec.md` of Firefight-Modpack-Specification is normative; this section lists how
 the manager applies it). `.ffmod` and `.zip` are treated alike; `.ffmod` has no registered MIME
 type, so "open with" matches the file name suffix.
 
@@ -145,7 +145,7 @@ type, so "open with" matches the file name suffix.
    - top-level entries outside the fixed names are ignored.
 4. Metadata file (section 6): root-level `Mod_Information.toml`, else `ModInformation.toml`
    (ASCII case-insensitive, exact spelling preferred). Neither present -> **legacy package**,
-   imported with the warning `meta_missing` and `spec_version` `"0.1.0"`.
+   imported with the warning `meta_missing` and `spec_version` `"0.2.0"`.
 5. Validate the metadata (section 10): UTF-8 without a byte order mark, TOML v1.0. An error
    rejects the package before anything is written to the library; a warning imports it and is
    stored in the `warnings` field of `.ffm-meta`.
@@ -154,7 +154,7 @@ type, so "open with" matches the file name suffix.
 
 | Field | Requirement | Manager behaviour |
 | --- | --- | --- |
-| `spec_version` | `X.Y.Z` string | absent -> warning `spec_missing`, treated as `0.1.0`; not a string or not `X.Y.Z` -> `badver`; greater than `0.1.0` -> warning `spec_newer` (import continues) |
+| `spec_version` | `X.Y.Z` string | absent -> warning `spec_missing`, treated as `0.2.0`; not a string or not `X.Y.Z` -> `badver`; greater than `0.2.0` -> warning `spec_newer` (import continues) |
 | `name` | 1-64 characters | stored |
 | `version_name` | `X.Y.Z` string | stored; not `X.Y.Z` -> `badver` |
 | `version_code` | integer >= 0 | stored (with `version_name`, recorded for later version comparison) |
@@ -167,9 +167,13 @@ type, so "open with" matches the file name suffix.
 | `docs` | array of tables: `file` required, `lang`/`title` optional strings | `file` missing, not a string, absolute, with `\` or with a `..` segment -> `docpath`; the named file is absent -> warning `nodoc`, the entry is ignored |
 
 A REQUIRED field that is missing or of the wrong type, and an OPTIONAL field of the wrong type,
-are errors (`badfield`); unknown keys are ignored. Not implemented: the SHOULD-notice when the
-running game lies outside `game_version` (the manager does not know the running game version) and
-the localised-page resolution order of section 7.2.
+are errors (`badfield`); unknown keys are ignored. The SHOULD-notice when the running game lies
+outside `game_version` is implemented in 0.2.0 and follows section 6.3 strictly:
+only a declared `min` / `max` bounds the range (`target` is never a fallback; a missing side is
+unbounded, and with neither declared there is no warning). When the running game (own package
+`versionName`) is below the lower bound or above the upper bound, the details page shows a warning
+card (as `13.0 ~ 13.3.0` / `13.5.0+` / `<= 13.2.0`); no warning code is written. Still not
+implemented: the localised-page resolution order of section 7.2.
 
 **Verdicts** (errors reject the package and leave the library untouched; warnings import it, are
 stored in `warnings`, listed in a dialog after the import and on the details page)
@@ -194,7 +198,7 @@ stored in `warnings`, listed in a dialog after the import and on the details pag
 | Package files cannot be saved | error | `save` |
 | Metadata file absent | warning | `meta_missing` |
 | `spec_version` absent | warning | `spec_missing` |
-| `spec_version` greater than `0.1.0` | warning | `spec_newer` |
+| `spec_version` greater than `0.2.0` | warning | `spec_newer` |
 | `id` is a string that does not match the id pattern (ignored) | warning | `id_invalid` |
 | A link `url` is not an absolute `https` URL (entry ignored) | warning | `link_url` |
 | `license` is set but there is no `LICENSE` | warning | `nolicense` |
@@ -229,10 +233,50 @@ Tapping a page shows its text (UTF-8, up to 1 MB, Markdown not rendered).
 
 An archive without a metadata file is located by the same payload-root rules; it is imported with
 the `meta_missing` warning, key = archive base name, name = `<name>` from `mod.txt` (else the
-archive base name), `spec_version` `"0.1.0"`, and no package files. Several `mod.txt` folders ->
+archive base name), `spec_version` `"0.2.0"`, and no package files. Several `mod.txt` folders ->
 `bundle`; none -> `nomodtxt`.
 
 ---
+
+### 1.7 What 0.2.0 adds
+
+**Archive layout (section 10.2 of spec 0.2.0).** The top level decides what an archive is:
+
+1. top level holds `Mod/` or a metadata file -> one package (payload root `Mod/`, or the
+   unique shallowest folder directly holding `mod.txt`; a second folder with `mod.txt` beside
+   `Mod/` is `conflict`);
+2. top level holds `mod.txt` -> one legacy package whose payload is the archive root (a
+   `Sub/mod.txt` below it stays payload);
+3. top level holds one or more folders -> a **bundle**: a folder with `Mod/` or metadata is a
+   package member, a folder directly holding `mod.txt` is a legacy member, other folders are
+   ignored; members are processed in directory-name code point order;
+4. otherwise a single folder anywhere directly holding `mod.txt` is a legacy package;
+5. anything else is rejected with `nomodtxt`.
+
+**Bundle members.** One archive may hold at most 32 members (more -> `toomany`). Every member
+is validated on its own; one rejected member does not block the others and the import report
+lists each member as ok / warn / rejected with its code and detail. A duplicate `id` among
+members adds `dup_id` to the later member. Library keys: the accepted `id`; otherwise
+`name_archiveBase` for spec packages, the archive base for legacy members; with more than one
+member `@<member>` is appended (member dir escaped: UTF-8 bytes outside `[A-Za-z0-9._-]` as
+`%XX` uppercase, at most 64 chars, whole key at most 100). A single-member bundle keeps the
+plain base key. Bundle-level `README.md` / `LICENSE` at the archive root go to
+`Mod-disabled/.ffm-pack/.bundle/<base>_<hash8>/`.
+
+**`requires`.** Optional array of 1-64 char ids (`[a-z0-9][a-z0-9._-]*`). Invalid entries are
+skipped with the `badreq` warning, duplicates are dropped; a non-array value warns `badreq`
+and is ignored. Stored as `requires=a,b` in `.ffm-meta`. At enable time prerequisites are
+resolved by exact key first, then by accepted id (`ModDeps`), enabled in dependency order and
+moved directly above the dependent; missing tokens and cycles block the enable with a message.
+
+**Limits and new codes.** At most 4096 entries (`toomany`), 256 MiB per entry, 512 MiB total
+uncompressed and an expansion ratio of 100 (`toobig`), metadata 512 KiB. `conflict` rejects a
+package with two competing payload roots; `dup_id` and `badreq` are warnings.
+
+**Library layout (0.2.0).** `Mod-disabled/<key>/` holds the full payload plus `.ffm-meta` of
+every installed mod; the game's `Mod/` directory is a derived overlay rebuilt in list order
+(a later mod overrides files of an earlier one). `.ffm-order` holds the list order and
+`.ffm-enabled` the enabled keys; enabling moves prerequisites above the dependent.
 
 ## 2. Custom maps
 
@@ -255,22 +299,22 @@ archive base name), `spec_version` `"0.1.0"`, and no package files. Several `mod
 
 ### 2.2 Enable / disable and order
 
-The code table is the switch, but the order is kept by the manager:
+Since 0.2.0 there is **one order only**: the list order is the final load order
+(`<base>/Custom Maps/.ffm-map-order`, one code per line, including maps that are not enabled).
+Enable / disable is just a switch and never moves a map:
 
 * the code is listed -> the map is enabled; deleting that line -> the map is disabled (the
   **map directory is left alone**, so it can be enabled again at any time);
 * at most **27 codes** may be listed (`MapImporter.MAX_LOAD`); enabling one more is refused
   with a message instead of growing the file;
-* the **display order** of all maps lives in `<base>/Custom Maps/.ffm-map-order` (one code per
-  line), so even maps that are not enabled can be arranged; the display order is the manager's
-  own list order and does not reach the game;
-* the **line order of the listed codes in `CustomMapCodeNames.txt` is the load order in the
-  game**, and the manager shows it as the per-row "load number" with its own up/down buttons.
-  Maps that are not listed have no load number;
-* the two orders are independent. Moving a map in the display order or changing its display
-  number only rewrites `.ffm-map-order`; moving a map in the load order or changing its load
-  number only permutes the code lines of `CustomMapCodeNames.txt`, keeping comment and blank
-  lines in their relative positions.
+* after every change (enable, disable, reorder, delete, import) the manager **projects the
+  enabled maps in list order** into `CustomMapCodeNames.txt`: the listed code lines are
+  rewritten in the new order while comment and blank lines keep their positions; disabled maps
+  take no line;
+* the `#number` of a row is its list position; an enabled map also shows its load number in
+  that projection (starting at 1), a disabled map has none;
+* dragging a row's handle or using move up / move down re-projects the enabled maps; moving a
+  disabled map changes nothing in the code table.
 
 ### 2.3 Map packages
 
@@ -288,3 +332,26 @@ starting with the code), then to any image, and draws an empty frame when there 
 
 After a mod or map change the manager offers to restart the game, because the change only
 takes effect on the next start.
+
+### 2.4 Manager additions (0.2.0)
+
+* **Overlay report** `Mod-disabled/.ffm-overlay`: line 1 is `sig=<enabled key order + payload/meta
+  fingerprint of every slot>`; every following line is `O<TAB><loser><TAB><winner><TAB><relPath>`
+  for a file in `Mod/` overwritten by a later mod. When the enabled list and fingerprints are
+  unchanged and `Mod/` exists the rebuild is skipped; otherwise `Mod/` is rebuilt and the report
+  rewritten. The manager reads this report to show "overrides N file(s) of earlier mods" and
+  "overridden by later mods: N file(s)".
+* **`Mod-disabled/.ffm-meta` now stores `bytes=`** next to `files=` (bytes). When both are present
+  the list uses them directly and does not walk every mod directory; when one is missing the
+  manager walks the directory once and writes the values back.
+* **Re-installing an existing mod**: the old payload is backed up and replaced, and the UI / import
+  report show `Updated: <old> -> <new>`; no update line when the versions are equal or missing.
+  Multi-archive imports (up to 20 selected `.ffmod` / `.ffmods` at once) produce one batch report
+  with a per-archive summary (Installed / warnings / rejected), update lines and failure reasons.
+* **System entry point**: both `.ffmod` and `.ffmods` open `ModImportActivity` from a file manager
+  or share (VIEW), running the same `ModImporter.importArchive` validation and import path; the
+  displayed file name is resolved through `OpenableColumns.DISPLAY_NAME` first instead of the
+  DocumentsUI document id (such as `msf:40`).
+* **Library key**: in batch imports a member's library key is still the archive name without
+  extension, or the member subdirectory name of a legacy bundle; importing the same key again is
+  treated as an update.

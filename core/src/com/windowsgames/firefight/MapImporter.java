@@ -11,36 +11,43 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Custom map folder and the code table the game reads.
+ * Custom map folder and the single list order (0.2.0 list model).
  *
- * A map lives in <external files>/Custom Maps/<CODE>/, and the game only loads a code that is
- * listed in CustomMapCodeNames.txt. The line order of that file is the map order in the game,
- * and removing a line disables the map without deleting it. The manager keeps the same order in
- * Custom Maps/.ffm-map-order and rebuilds the code table from it, so maps without a list entry
- * keep their place in the list. At most MAX_LOAD maps can be listed at once.
- *
- * Not implemented: editing a map, uploading a map, checking that all files of a map belong
- * together.
+ * A map lives in <external files>/Custom Maps/<CODE>/. The manager keeps ONE order for all
+ * maps in Custom Maps/.ffm-map-order (one code per line). The game reads
+ * CustomMapCodeNames.txt, which is only a projection of that order:
+ *   - an enabled map = its code is present in the code table;
+ *   - the code lines are the enabled maps in list order;
+ *   - comment / blank lines keep their text and relative position (writeCodes).
+ * Reordering the list therefore reorders the load order in the same step; enabling a map adds
+ * it to the projection, disabling removes it (the folder stays). At most MAX_LOAD maps can be
+ * enabled at once.
  */
 
 public final class MapImporter {
 
     public static final String DIR = "Custom Maps";
     public static final String CODES = "CustomMapCodeNames.txt";
-    /** Display order of the map list, one code per line; keeps maps without a list entry in place. */
+    /** The list order = load order, one code per line; the code table is its projection. */
     public static final String ORDER = ".ffm-map-order";
     /** The game loads at most this many listed maps. */
     public static final int MAX_LOAD = 27;
+    /** Limits for one map zip: enough for real maps, small enough against zip bombs. */
+    public static final int MAX_ZIP_ENTRIES = 4096;
+    public static final long MAX_ZIP_ENTRY_BYTES = 256L * 1024 * 1024;
+    public static final long MAX_ZIP_TOTAL_BYTES = 512L * 1024 * 1024;
 
     private static final Pattern CODE = Pattern.compile("^[A-Za-z0-9]{4}$");
 
@@ -65,9 +72,12 @@ public final class MapImporter {
 
         public String display(Context c) {
             if (name != null && name.length() > 0) {
-                return name;
+                String s = ModImporter.cleanDisplay(name);
+                if (s.length() > 0) {
+                    return s;
+                }
             }
-            return code;
+            return ModImporter.cleanDisplay(code);
         }
 
         public String sizeText() {
@@ -95,14 +105,11 @@ public final class MapImporter {
         }
         try {
             String t = readText(new FileInputStream(f));
-            Matcher m = Pattern.compile("<name[^>]*>\\s*([^<]*)",
-                    Pattern.CASE_INSENSITIVE).matcher(t);
-            if (m.find()) {
-                String s = m.group(1);
-                s = s == null ? "" : s.trim().replace('\n', ' ').replace('\r', ' ').trim();
-                if (s.length() > 0) {
-                    return s;
-                }
+            // Shared <name> reader: skips XML comments, accepts CDATA / attributes / entities,
+            // rejects prefix matches such as <names>, and cleans display controls.
+            String s = ModImporter.tagGet(t, "name");
+            if (s.length() > 0) {
+                return s;
             }
         } catch (Throwable ignored) {
         }
@@ -134,7 +141,7 @@ public final class MapImporter {
     }
 
     public static File mapsRoot(Context c) {
-        File base = MyGame.rootOfStatic(c);
+        File base = Sandbox.rootOf(c);
         if (base == null) {
             return null;
         }
@@ -151,8 +158,8 @@ public final class MapImporter {
     }
 
     /**
-     * All entries: folders first in display order (.ffm-map-order, then the code table,
-     * then the remaining folders by name), followed by listed codes without a folder.
+     * All maps: every map folder, in list order (.ffm-map-order, then the code table, then
+     * the alphabetical folder order). listed is true when the code is in the code table.
      */
     public static List<MapEntry> listMaps(Context c) {
         Map<String, MapEntry> byCode = new LinkedHashMap<String, MapEntry>();
@@ -181,41 +188,24 @@ public final class MapImporter {
                 }
             }
         }
-        List<String> listed = readCodes(c);
+        List<String> codes = readCodes(c);
+        List<String> order = mergeOrder(readOrder(c), codes, new ArrayList<String>(byCode.keySet()));
         List<MapEntry> out = new ArrayList<MapEntry>();
-        List<String> order = displayOrder(c, new ArrayList<String>(byCode.keySet()), listed);
         for (int i = 0; i < order.size(); i++) {
-            String code = order.get(i);
-            MapEntry e = byCode.remove(code);
+            MapEntry e = byCode.remove(order.get(i));
             if (e == null) {
                 continue;
             }
-            e.listed = listed.contains(code);
-            out.add(e);
-        }
-        for (int i = 0; i < listed.size(); i++) {
-            if (byCode.remove(listed.get(i)) != null) {
-                continue;
-            }
-            MapEntry e = new MapEntry();
-            e.code = listed.get(i);
-            e.listed = true;
+            e.code = upper(e.code);
+            e.listed = codes.contains(e.code);
             out.add(e);
         }
         return out;
     }
 
     /**
-     * Codes of folders that exist, in display order. The saved order wins, codes it does
-     * not mention follow the code table and then the alphabetical folder order.
-     */
-    private static List<String> displayOrder(Context c, List<String> present, List<String> listed) {
-        return mergeOrder(readOrder(c), listed, present);
-    }
-
-    /**
-     * Codes of folders that exist, in display order: saved order first, then the code
-     * table, then the remaining folder order. Duplicates and absent folders drop out.
+     * Codes of folders that exist, in list order: saved order first, then the code table,
+     * then the remaining folder order. Duplicates and absent folders drop out.
      */
     public static List<String> mergeOrder(List<String> saved, List<String> listed, List<String> present) {
         List<String> out = new ArrayList<String>();
@@ -234,7 +224,7 @@ public final class MapImporter {
         }
     }
 
-    /** Codes of folders that exist, in display order. */
+    /** Codes of folders that exist, in list order (the single order). */
     public static List<String> presentOrder(Context c) {
         List<MapEntry> all = listMaps(c);
         List<String> out = new ArrayList<String>();
@@ -257,14 +247,25 @@ public final class MapImporter {
             return out;
         }
         try {
-            String[] lines = readText(new FileInputStream(f)).split("\n");
-            for (int i = 0; i < lines.length; i++) {
-                String s = lines[i].replace("\r", "").trim().toUpperCase(Locale.US);
-                if (CODE.matcher(s).matches() && !out.contains(s)) {
-                    out.add(s);
-                }
-            }
+            return parseOrder(readText(new FileInputStream(f)));
         } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** Upper-case map codes from a saved-order text, valid and de-duplicated, in file order. */
+    static List<String> parseOrder(String text) {
+        List<String> out = new ArrayList<String>();
+        String s = ModImporter.stripBom(text);
+        if (s == null || s.length() == 0) {
+            return out;
+        }
+        String[] lines = s.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String code = lines[i].replace("\r", "").trim().toUpperCase(Locale.US);
+            if (CODE.matcher(code).matches() && !out.contains(code)) {
+                out.add(code);
+            }
         }
         return out;
     }
@@ -284,12 +285,50 @@ public final class MapImporter {
         }
     }
 
+    /** Enabled maps in list order: codes from the code table that have a folder. */
+    public static List<String> listedPresent(Context c) {
+        Set<String> codes = new HashSet<String>(readCodes(c));
+        List<String> order = presentOrder(c);
+        List<String> out = new ArrayList<String>();
+        for (int i = 0; i < order.size(); i++) {
+            if (codes.contains(order.get(i))) {
+                out.add(order.get(i));
+            }
+        }
+        return out;
+    }
+
+    /** Number of enabled maps that have a folder. */
+    public static int loadCount(Context c) {
+        return listedPresent(c).size();
+    }
+
+    /** 1-based load position of a map among the enabled maps (list order), -1 when disabled. */
+    public static int loadIndexOf(Context c, String code) {
+        int at = listedPresent(c).indexOf(upper(code));
+        return at < 0 ? -1 : at + 1;
+    }
+
     /**
-     * Writes the display order. The code table is left alone: the display order and the
-     * load order are independent, so reordering the list must not renumber the maps.
+     * Writes the single order and its projection: the code table receives the enabled codes
+     * (enabledSet) in list order, comment and blank lines keep their place.
      */
-    private static void applyOrder(Context c, List<String> codes) {
-        writeOrder(c, codes);
+    private static boolean writeProjection(Context c, List<String> presentOrder, Set<String> enabledSet) {
+        writeOrder(c, presentOrder);
+        List<String> want = new ArrayList<String>();
+        for (int i = 0; i < presentOrder.size(); i++) {
+            String code = presentOrder.get(i);
+            if (enabledSet.contains(code)) {
+                want.add(code);
+            }
+        }
+        return writeCodes(c, want);
+    }
+
+    /** Stores a new list order and immediately projects it onto the code table. */
+    private static boolean applyOrder(Context c, List<String> order) {
+        Set<String> en = new HashSet<String>(readCodes(c));
+        return writeProjection(c, order, en);
     }
 
     /** Moves one element inside a list; false when the move is a no-op or out of range. */
@@ -301,136 +340,82 @@ public final class MapImporter {
         return true;
     }
 
-    /** Moves one map delta places in the display order, negative is up. */
+    /** Moves one map delta places in the list order (negative is up); load order follows. */
     public static boolean moveMap(Context c, String code, int delta) {
         List<String> order = presentOrder(c);
         int at = order.indexOf(upper(code));
         if (!moveIn(order, at, at + delta)) {
             return false;
         }
-        applyOrder(c, order);
-        return true;
+        return applyOrder(c, order);
     }
 
-    /** Moves one map to a 1-based display position. */
+    /** Moves one map to a 1-based list position; load order follows. */
     public static boolean setMapIndex(Context c, String code, int oneBased) {
+        return moveMapTo(c, code, oneBased - 1);
+    }
+
+    /** Moves one map to a 0-based list position; load order follows. */
+    public static boolean moveMapTo(Context c, String code, int toIndex) {
         List<String> order = presentOrder(c);
         int at = order.indexOf(upper(code));
         if (at < 0) {
             return false;
         }
-        int to = oneBased - 1;
+        int to = toIndex;
         if (to < 0) {
             to = 0;
         }
         if (to >= order.size()) {
             to = order.size() - 1;
         }
-        if (to == at) {
-            return false;
-        }
         if (!moveIn(order, at, to)) {
             return false;
         }
-        applyOrder(c, order);
-        return true;
+        return applyOrder(c, order);
     }
 
     /**
-     * Moves one listed map to a 1-based position among the listed maps. The code table
-     * carries that order; the display order is frozen first so it stays untouched.
+     * Enables or disables a map: the code is added to / removed from the code-table
+     * projection (keeping list order). Enabling past MAX_LOAD returns false.
      */
-    public static boolean setMapLoadIndex(Context c, String code, int oneBased) {
-        return permuteLoad(c, code, oneBased - 1);
-    }
-
-    /**
-     * Moves one listed map delta places among the listed maps, negative is up. Maps
-     * without a code-table line and codes without a folder keep their positions.
-     */
-    public static boolean moveMapLoad(Context c, String code, int delta) {
-        if (delta == 0) {
+    public static boolean setEnabled(Context c, String code, boolean on) {
+        code = upper(code);
+        List<String> order = presentOrder(c);
+        if (code.length() != 4 || !order.contains(code)) {
             return false;
         }
-        List<String> seq = listedPresent(c);
-        int at = seq.indexOf(upper(code));
-        if (at < 0) {
-            return false;
-        }
-        return permuteLoad(c, code, at + (delta < 0 ? -1 : 1));
-    }
-
-    /** 1-based position among the listed maps, -1 when the map is not listed. */
-    public static int loadIndexOf(Context c, String code) {
-        int at = listedPresent(c).indexOf(upper(code));
-        return at < 0 ? -1 : at + 1;
-    }
-
-    /** Number of listed maps that have a folder. */
-    public static int loadCount(Context c) {
-        return listedPresent(c).size();
-    }
-
-    /** Codes of the code table that also have a folder, in code-table order. */
-    public static List<String> listedPresent(Context c) {
-        List<String> all = readCodes(c);
-        List<String> present = presentOrder(c);
-        List<String> out = new ArrayList<String>();
-        for (int i = 0; i < all.size(); i++) {
-            if (present.contains(all.get(i)) && !out.contains(all.get(i))) {
-                out.add(all.get(i));
+        Set<String> en = new HashSet<String>(readCodes(c));
+        if (on) {
+            if (!en.contains(code)) {
+                int count = 0;
+                for (int i = 0; i < order.size(); i++) {
+                    if (en.contains(order.get(i))) {
+                        count++;
+                    }
+                }
+                if (count >= MAX_LOAD) {
+                    return false;
+                }
+                en.add(code);
             }
+        } else {
+            en.remove(code);
         }
-        return out;
+        return writeProjection(c, order, en);
     }
 
-    /**
-     * Code-table order after moving one listed map to a 0-based position among the listed
-     * maps. Listed codes keep the slots they occupy, codes without a folder keep their
-     * lines, and the move shifts the codes in between. Null when nothing moves.
-     */
-    public static List<String> permuteList(List<String> all, List<String> present, String code, int to) {
-        List<Integer> slots = new ArrayList<Integer>();
-        List<String> seq = new ArrayList<String>();
-        for (int i = 0; i < all.size(); i++) {
-            String s = all.get(i);
-            if (present.contains(s) && !seq.contains(s)) {
-                slots.add(Integer.valueOf(i));
-                seq.add(s);
-            }
-        }
-        int at = seq.indexOf(upper(code));
-        if (at < 0) {
-            return null;
-        }
-        if (to < 0) {
-            to = 0;
-        }
-        if (to >= seq.size()) {
-            to = seq.size() - 1;
-        }
-        if (to == at || !moveIn(seq, at, to)) {
-            return null;
-        }
-        List<String> out = new ArrayList<String>(all);
-        for (int i = 0; i < slots.size(); i++) {
-            out.set(slots.get(i).intValue(), seq.get(i));
-        }
-        return out;
+    /** Compatibility: registers a code by enabling it. */
+    public static boolean registerCode(Context c, String code) {
+        return setEnabled(c, code, true);
     }
 
-    /**
-     * Moves one listed map to a 0-based position among the listed maps. Only the code-table
-     * lines move; the display order is written out unchanged first, so the two orders stay
-     * independent.
-     */
-    private static boolean permuteLoad(Context c, String code, int to) {
-        List<String> next = permuteList(readCodes(c), presentOrder(c), code, to);
-        if (next == null) {
+    /** Compatibility: removes a code by disabling it (the folder stays). */
+    public static boolean unregisterCode(Context c, String code) {
+        if (code == null || code.length() != 4) {
             return false;
         }
-        writeOrder(c, presentOrder(c));
-        return writeCodes(c, next);
+        return setEnabled(c, code, false);
     }
 
     private static String upper(String code) {
@@ -449,41 +434,63 @@ public final class MapImporter {
         }
         try {
             String text = f.isFile() ? readText(new FileInputStream(f)) : "";
-            String[] lines = text.split("\n", -1);
-            List<String> others = new ArrayList<String>();
-            Map<String, String> codeLine = new LinkedHashMap<String, String>();
-            for (int i = 0; i < lines.length; i++) {
-                String raw = lines[i].replace("\r", "");
-                String code = firstCode(raw);
-                if (code == null) {
-                    others.add(raw);
-                } else if (!codeLine.containsKey(code)) {
-                    codeLine.put(code, raw);
-                }
-            }
-            List<String> out = new ArrayList<String>();
-            int oi = 0;
-            for (int i = 0; i < want.size(); i++) {
-                String raw = codeLine.get(want.get(i));
-                out.add(raw == null ? want.get(i) : raw);
-                if (oi < others.size()) {
-                    out.add(others.get(oi));
-                    oi++;
-                }
-            }
-            while (oi < others.size()) {
-                out.add(others.get(oi));
-                oi++;
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < out.size(); i++) {
-                sb.append(out.get(i)).append('\n');
-            }
-            writeText(f, sb.toString());
+            writeText(f, rewriteCodes(text, want));
             return true;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * New code-table text: code lines follow `want` (keeping their original spelling), all other
+     * lines (comments, blanks) keep their text and relative position. A BOM is dropped and a
+     * trailing newline is a terminator, not an extra blank line, so rewriting is idempotent.
+     */
+    static String rewriteCodes(String text, List<String> want) {
+        String s = ModImporter.stripBom(text == null ? "" : text);
+        String[] lines;
+        if (s.length() == 0) {
+            lines = new String[0];
+        } else {
+            int end = s.endsWith("\n") ? s.length() - 1 : s.length();
+            lines = s.substring(0, end).split("\n", -1);
+        }
+        List<String> others = new ArrayList<String>();
+        Map<String, String> codeLine = new LinkedHashMap<String, String>();
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i].replace("\r", "");
+            String code = firstCode(raw);
+            if (code == null) {
+                others.add(raw);
+            } else if (!codeLine.containsKey(code)) {
+                codeLine.put(code, raw);
+            }
+        }
+        List<String> out = new ArrayList<String>();
+        int oi = 0;
+        List<String> w = want == null ? new ArrayList<String>() : want;
+        Set<String> seen = new HashSet<String>();
+        for (int i = 0; i < w.size(); i++) {
+            String code = upper(w.get(i));
+            if (code.length() == 0 || !seen.add(code)) {
+                continue;
+            }
+            String raw = codeLine.remove(code);
+            out.add(raw == null ? code : raw);
+            if (oi < others.size()) {
+                out.add(others.get(oi));
+                oi++;
+            }
+        }
+        while (oi < others.size()) {
+            out.add(others.get(oi));
+            oi++;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            sb.append(out.get(i)).append('\n');
+        }
+        return sb.toString();
     }
 
     public static List<String> readCodes(Context c) {
@@ -493,20 +500,37 @@ public final class MapImporter {
             return out;
         }
         try {
-            String text = readText(new FileInputStream(f));
-            if (text.length() > 0 && text.charAt(0) == '\uFEFF') {
-                text = text.substring(1);
-            }
-            String[] lines = text.split("\n");
-            for (int i = 0; i < lines.length; i++) {
-                String code = firstCode(lines[i]);
-                if (code != null && !out.contains(code)) {
-                    out.add(code);
-                }
-            }
+            return parseCodes(readText(new FileInputStream(f)));
         } catch (Throwable ignored) {
         }
         return out;
+    }
+
+    /** Codes found in a code-table text, upper case and de-duplicated, in file order. */
+    static List<String> parseCodes(String text) {
+        List<String> out = new ArrayList<String>();
+        String s = ModImporter.stripBom(text);
+        if (s == null || s.length() == 0) {
+            return out;
+        }
+        String[] lines = s.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String code = firstCode(lines[i]);
+            if (code != null && !out.contains(code)) {
+                out.add(code);
+            }
+        }
+        return out;
+    }
+
+    private static int enabledCount(List<String> order, Set<String> en) {
+        int count = 0;
+        for (int i = 0; i < order.size(); i++) {
+            if (en.contains(order.get(i))) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** Code of one code-table line, or null when the line carries none. */
@@ -538,66 +562,6 @@ public final class MapImporter {
             return null;
         }
         return t.toUpperCase(Locale.US);
-    }
-
-    public static boolean registerCode(Context c, String code) {
-        if (code == null || code.length() != 4) {
-            return false;
-        }
-        code = code.toUpperCase(Locale.US);
-        File f = codesFile(c);
-        if (f == null) {
-            return false;
-        }
-        try {
-            String text = f.isFile() ? readText(new FileInputStream(f)) : "";
-            if (containsToken(text, code)) {
-                return true;
-            }
-            if (loadCount(c) >= MAX_LOAD) {
-                return false;
-            }
-            StringBuilder sb = new StringBuilder(text);
-            if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
-                sb.append('\n');
-            }
-            sb.append(code).append('\n');
-            writeText(f, sb.toString());
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    public static boolean unregisterCode(Context c, String code) {
-        if (code == null || code.length() != 4) {
-            return false;
-        }
-        code = code.toUpperCase(Locale.US);
-        File f = codesFile(c);
-        if (f == null || !f.isFile()) {
-            return false;
-        }
-        try {
-            String text = readText(new FileInputStream(f));
-            String[] lines = text.split("\n");
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < lines.length; i++) {
-                String raw = lines[i].replace("\r", "");
-                String c2 = firstCode(raw);
-                if (c2 != null && c2.equals(code)) {
-                    continue;
-                }
-                if (raw.length() == 0 && sb.length() == 0) {
-                    continue;
-                }
-                sb.append(raw).append('\n');
-            }
-            writeText(f, sb.toString());
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
     }
 
     private static boolean containsToken(String text, String code) {
@@ -665,7 +629,7 @@ public final class MapImporter {
         if (root == null) {
             return "fail";
         }
-        File tmp = new File(root, ".tmp_" + System.currentTimeMillis());
+        File tmp = new File(root, ".tmp_" + System.currentTimeMillis() + "_" + (System.nanoTime() & 0xFFFF));
         try {
             if (!tmp.mkdirs() && !tmp.isDirectory()) {
                 return "fail";
@@ -680,26 +644,27 @@ public final class MapImporter {
                 return "nocode";
             }
             File content = unwrap(tmp, code);
-            File dst = new File(root, code);
-            if (dst.exists()) {
-                File old = new File(root, ".old/" + code + "-" + System.currentTimeMillis());
-                File oldParent = old.getParentFile();
-                if (oldParent != null) {
-                    oldParent.mkdirs();
-                }
-                if (!dst.renameTo(old)) {
-                    deleteTree(dst);
-                }
-            }
-            if (!content.renameTo(dst)) {
-                if (!dst.mkdirs()) {
-                    deleteTree(tmp);
-                    return "fail";
-                }
-                copyTree(content, dst);
+            if (!replaceMapFolder(root, code, content)) {
+                deleteTree(tmp);
+                return "fail";
             }
             deleteTree(tmp);
-            boolean on = registerCode(c, code);
+            List<String> order = presentOrder(c);
+            if (!order.contains(code)) {
+                order.add(code);
+                writeOrder(c, order);
+            }
+            Set<String> en = new HashSet<String>(readCodes(c));
+            boolean on = en.contains(code);
+            if (!on && enabledCount(order, en) < MAX_LOAD) {
+                int at = order.indexOf(code);
+                if (at >= 0) {
+                    if (en.add(code)) {
+                        on = true;
+                    }
+                }
+            }
+            writeProjection(c, order, en);
             LogStore.event(c, "map import " + zipName + " -> " + code + (on ? "" : " (load list full)"));
             return "ok:" + code;
         } catch (Throwable t) {
@@ -708,22 +673,130 @@ public final class MapImporter {
         }
     }
 
+    /** True for a single real folder name: no separators, no hidden/internal name, no controls. */
+    static boolean safeMapSegment(String code) {
+        if (code == null || code.length() == 0 || code.startsWith(".")) {
+            return false;
+        }
+        for (int i = 0; i < code.length(); i++) {
+            char ch = code.charAt(i);
+            if (ch == '/' || ch == '\\' || ch < 0x20 || ch == 0x7f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Finds the map folder for a code, also when only a different letter case matches on disk. */
+    static File findMapDir(File root, String code) {
+        if (root == null || !safeMapSegment(code)) {
+            return null;
+        }
+        File exact = new File(root, code);
+        if (exact.isDirectory()) {
+            return exact;
+        }
+        File[] kids = root.listFiles();
+        if (kids == null) {
+            return null;
+        }
+        for (int i = 0; i < kids.length; i++) {
+            File k = kids[i];
+            if (k.isDirectory() && !k.getName().startsWith(".") && k.getName().equalsIgnoreCase(code)) {
+                return k;
+            }
+        }
+        return null;
+    }
+
     public static String remove(Context c, String code) {
-        if (code == null || code.length() == 0) {
+        if (!safeMapSegment(code)) {
             return "fail";
         }
         File root = mapsRoot(c);
         if (root == null) {
             return "fail";
         }
+        code = upper(code);
         boolean ok = true;
-        File dir = new File(root, code);
-        if (dir.isDirectory() && !deleteTree(dir)) {
-            ok = false;
+        File dir = findMapDir(root, code);
+        if (dir != null && !deleteTree(dir)) {
+            // Keep the order/code projection in sync with the folder that is still on disk.
+            LogStore.event(c, "map remove " + code + " -> fail");
+            return "fail";
         }
-        unregisterCode(c, code);
+        List<String> order = mergeOrder(readOrder(c), readCodes(c), presentOrder(c));
+        order.remove(code);
+        Set<String> en = new HashSet<String>(readCodes(c));
+        en.remove(code);
+        writeProjection(c, order, en);
         LogStore.event(c, "map remove " + code + " -> " + (ok ? "ok" : "fail"));
         return ok ? "ok" : "fail";
+    }
+
+    /**
+     * Moves the extracted content into root/code, replacing an existing folder regardless of its
+     * letter case. The old folder is renamed aside first and restored when placing the new one
+     * fails, so a failed replace never leaves the map missing; the aside copy is removed only
+     * after the new folder is in place.
+     */
+    static boolean replaceMapFolder(File root, String code, File content) {
+        if (root == null || content == null || !safeMapSegment(code)) {
+            return false;
+        }
+        File existing = findMapDir(root, code);
+        File dst = new File(root, code);
+        File old = null;
+        if (existing != null) {
+            File oldDir = new File(root, ".old");
+            if (!oldDir.isDirectory() && !oldDir.mkdirs()) {
+                return false;
+            }
+            old = new File(oldDir, code + "-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xFFFF));
+            if (!existing.renameTo(old)) {
+                return false;
+            }
+        }
+        boolean placed = false;
+        try {
+            if (content.renameTo(dst)) {
+                placed = true;
+            } else {
+                if (!dst.mkdirs() && !dst.isDirectory()) {
+                    throw new java.io.IOException("mkdir " + dst);
+                }
+                copyTree(content, dst);
+                placed = true;
+            }
+        } catch (Throwable t) {
+            deleteTree(dst);
+            if (existing != null && old != null) {
+                if (!old.renameTo(existing)) {
+                    try {
+                        if (!existing.mkdirs() && !existing.isDirectory()) {
+                            return false;
+                        }
+                        copyTree(old, existing);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return false;
+        }
+        if (!placed) {
+            return false;
+        }
+        if (old != null) {
+            deleteTree(old);
+            File oldDir = old.getParentFile();
+            if (oldDir != null) {
+                String[] rest = oldDir.list();
+                if (rest != null && rest.length == 0) {
+                    oldDir.delete();
+                }
+            }
+        }
+        return true;
     }
 
     private static File unwrap(File tmp, String code) {
@@ -743,10 +816,10 @@ public final class MapImporter {
         if (hit != null) {
             return hit;
         }
-        if (fromZip != null && looksLikeMap(dir)) {
+        if (fromZip != null && looksLikeMap(dir, 3)) {
             return fromZip;
         }
-        return fromZip;
+        return null;
     }
 
     private static String fromName(String zipName) {
@@ -829,7 +902,10 @@ public final class MapImporter {
         return false;
     }
 
-    private static boolean looksLikeMap(File dir) {
+    private static boolean looksLikeMap(File dir, int depth) {
+        if (dir == null || !dir.isDirectory() || depth < 0) {
+            return false;
+        }
         File[] kids = dir.listFiles();
         if (kids == null) {
             return false;
@@ -840,7 +916,8 @@ public final class MapImporter {
                     || n.endsWith(".dat") || n.endsWith(".png") || n.endsWith(".jpg")) {
                 return true;
             }
-            if (kids[i].isDirectory()) {
+            if (kids[i].isDirectory() && !n.startsWith(".")
+                    && !"__MACOSX".equalsIgnoreCase(n) && looksLikeMap(kids[i], depth - 1)) {
                 return true;
             }
         }
@@ -849,39 +926,78 @@ public final class MapImporter {
 
     public static int extractZip(InputStream raw, File dst) throws Exception {
         ZipInputStream zin = new ZipInputStream(raw);
-        int n = 0;
-        byte[] buf = new byte[8192];
-        ZipEntry e;
-        while ((e = zin.getNextEntry()) != null) {
-            String name = e.getName().replace('\\', '/');
-            if (name.startsWith("/") || name.contains("..")) {
-                zin.closeEntry();
-                continue;
-            }
-            if (name.startsWith("__MACOSX/") || name.endsWith(".DS_Store") || name.endsWith("/.DS_Store")) {
-                zin.closeEntry();
-                continue;
-            }
-            File out = new File(dst, name);
-            if (e.isDirectory()) {
-                out.mkdirs();
-            } else {
-                File parent = out.getParentFile();
-                if (parent != null) {
-                    parent.mkdirs();
+        try {
+            int seen = 0;
+            int n = 0;
+            long total = 0;
+            byte[] buf = new byte[8192];
+            ZipEntry e;
+            while ((e = zin.getNextEntry()) != null) {
+                try {
+                    seen++;
+                    if (seen > MAX_ZIP_ENTRIES) {
+                        throw new java.io.IOException("too many map zip entries");
+                    }
+                    String rawName = e.getName();
+                    if (rawName == null || hasZipNameControl(rawName)) {
+                        continue;
+                    }
+                    String typ = rawName.replace('\\', '/');
+                    String name = ModPack.normEntry(typ);
+                    if (name == null) {
+                        // Traversal, absolute paths, drive letters and broken segment names are
+                        // dropped instead of being written anywhere outside dst.
+                        continue;
+                    }
+                    if (name.startsWith("__MACOSX/") || name.endsWith(".DS_Store") || name.endsWith("/.DS_Store")) {
+                        continue;
+                    }
+                    File out = new File(dst, name);
+                    if (e.isDirectory() || typ.endsWith("/")) {
+                        out.mkdirs();
+                        continue;
+                    }
+                    File parent = out.getParentFile();
+                    if (parent != null) {
+                        parent.mkdirs();
+                    }
+                    FileOutputStream fos = new FileOutputStream(out);
+                    long one = 0;
+                    try {
+                        int r;
+                        while ((r = zin.read(buf)) > 0) {
+                            one += r;
+                            total += r;
+                            if (one > MAX_ZIP_ENTRY_BYTES || total > MAX_ZIP_TOTAL_BYTES) {
+                                throw new java.io.IOException("map zip unpacked size limit exceeded");
+                            }
+                            fos.write(buf, 0, r);
+                        }
+                    } finally {
+                        fos.close();
+                    }
+                    n++;
+                } finally {
+                    zin.closeEntry();
                 }
-                FileOutputStream fos = new FileOutputStream(out);
-                int r;
-                while ((r = zin.read(buf)) > 0) {
-                    fos.write(buf, 0, r);
-                }
-                fos.close();
-                n++;
             }
-            zin.closeEntry();
+            return n;
+        } finally {
+            try {
+                zin.close();
+            } catch (Throwable ignored) {
+            }
         }
-        zin.close();
-        return n;
+    }
+
+    private static boolean hasZipNameControl(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String readText(InputStream in) throws Exception {
@@ -898,7 +1014,7 @@ public final class MapImporter {
             } catch (Throwable ignored) {
             }
         }
-        return new String(bos.toByteArray(), "UTF-8");
+        return ModImporter.stripBom(new String(bos.toByteArray(), "UTF-8"));
     }
 
     private static void writeText(File f, String s) throws Exception {
@@ -999,9 +1115,10 @@ public final class MapImporter {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append(L10n.t(c, "map_code", "Map code")).append(": ").append(e.code).append('\n');
+        sb.append(L10n.t(c, "map_code", "Map code")).append(": ")
+                .append(ModImporter.cleanDisplay(e.code)).append('\n');
         sb.append(L10n.t(c, "map_dir", "Folder")).append(": ")
-                .append(e.dir == null ? "-" : e.dir.getAbsolutePath()).append('\n');
+                .append(e.dir == null ? "-" : ModImporter.cleanDisplay(e.dir.getAbsolutePath())).append('\n');
         sb.append(L10n.t(c, "map_files", "Files")).append(": ").append(e.files)
                 .append("  ").append(human(e.bytes)).append('\n');
         sb.append(L10n.t(c, "map_state", "State")).append(": ").append(e.state(c)).append('\n');
