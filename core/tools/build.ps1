@@ -1,4 +1,4 @@
-# Build the patched APK in 8 steps (strings, dex, apktool, sign).
+# Build the patched APK in 7 steps (strings, worktree patch, dex, apktool, sign).
 
 [CmdletBinding()]
 param(
@@ -11,7 +11,7 @@ param(
     [string]$KeyAlias = "",
     [string]$KeyPass = "",
     [string]$OutDir = "",
-    [string]$OutName = "Firefight-Mod-Manager-13.2.0-mgr0.1.3.apk",
+    [string]$OutName = "Firefight-Mod-Manager-13.4.1-mgr0.2.0.apk",
     [switch]$NoSign
 )
 
@@ -25,7 +25,7 @@ foreach ($d in @($BuildDir, $OutDir, $LogDir, $BakDir)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
-Write-Step "[0/8] checking the toolchain"
+Write-Step "[0/7] checking the toolchain"
 $jdk = Resolve-JdkHome $JdkHome
 if (-not $jdk) { Fail "jdk" "JDK not found (javac/keytool required). Install JDK 17+ or pass -JdkHome." }
 $env:JAVA_HOME = $jdk
@@ -52,36 +52,20 @@ Fail "worktree" "Worktree does not exist: $WorkTree. Run first: pwsh -File core/
 }
 if (-not (Ensure-Framework $apktool $FrameDir)) { Fail "framework" "Preparing the framework file failed (see the message above)." }
 
-Write-Step "[1/8] generating res/values*/ffm_strings.xml"
+Write-Step "[1/7] generating res/values*/ffm_strings.xml"
 & $py "$ToolsDir\gen_l10n.py" 2>&1 | Select-Object -Last 4
 if ($LASTEXITCODE -ne 0) { Fail "gen-l10n" $LASTEXITCODE }
 
-Write-Step "[2/8] backing up and removing the old MyGame.smali"
-$old = Get-ChildItem $WorkTree -Recurse -Filter "MyGame.smali" -ErrorAction SilentlyContinue |
-       Where-Object { $_.DirectoryName -like "*smali*" } | Select-Object -First 1
-$bak = Join-Path $BakDir "MyGame.smali.orig"
-if ($old) {
-    Copy-Item $old.FullName $bak -Force
-    Remove-Item $old.FullName -Force
-    Write-Output "  backup -> $bak ($((Get-Item $bak).Length) bytes)"
-    Write-Output "  removed $($old.FullName)"
-} else {
-Write-Output "  old MyGame.smali is already gone (backup present: $(Test-Path $bak))"
-}
+Write-Step "[2/7] patching the worktree (manifest gate + game MyGame.smali + assets)"
+& $py "$ToolsDir\patch_worktree.py" -w $WorkTree -c $CoreDir 2>&1
+if ($LASTEXITCODE -ne 0) { Fail "patch-worktree" $LASTEXITCODE }
 
-Write-Step "[3/8] javac stub classes (SDLActivity)"
-Remove-Item -Recurse -Force (Join-Path $BuildDir "stub") -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path (Join-Path $BuildDir "stub") | Out-Null
-& "$jdk\bin\javac.exe" --release 8 -Xlint:-options -nowarn -cp "$aj" -d (Join-Path $BuildDir "stub") `
-    (Join-Path $CoreDir "stub\org\libsdl\app\SDLActivity.java")
-if ($LASTEXITCODE -ne 0) { Fail "javac-stub" $LASTEXITCODE }
-
-Write-Step "[4/8] javac the manager sources"
+Write-Step "[3/7] javac the manager sources"
 Remove-Item -Recurse -Force (Join-Path $BuildDir "classes") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path (Join-Path $BuildDir "classes") | Out-Null
 $srcs = Get-ChildItem (Join-Path $CoreDir "src\com\windowsgames\firefight\*.java") | ForEach-Object { $_.FullName }
 & "$jdk\bin\javac.exe" --release 8 -Xlint:-options -nowarn `
-    -cp "$aj;$(Join-Path $BuildDir 'stub')" -d (Join-Path $BuildDir "classes") @srcs
+    -cp "$aj" -d (Join-Path $BuildDir "classes") @srcs
 if ($LASTEXITCODE -ne 0) { Fail "javac-src" $LASTEXITCODE }
 $nClass = (Get-ChildItem (Join-Path $BuildDir "classes") -Recurse -Filter *.class).Count
 Write-Output "  class files: $nClass"
@@ -89,7 +73,7 @@ Write-Output "  class files: $nClass"
 & "$jdk\bin\jar.exe" cf (Join-Path $BuildDir "mgr.jar") -C (Join-Path $BuildDir "classes") .
 if ($LASTEXITCODE -ne 0) { Fail "jar" $LASTEXITCODE }
 
-Write-Step "[5/8] d8 -> classes.dex"
+Write-Step "[4/7] d8 -> classes.dex"
 Remove-Item -Recurse -Force (Join-Path $BuildDir "dex") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path (Join-Path $BuildDir "dex") | Out-Null
 & "$bt\d8.bat" --min-api 24 --release --lib "$aj" --output (Join-Path $BuildDir "dex") (Join-Path $BuildDir "mgr.jar")
@@ -97,7 +81,7 @@ if ($LASTEXITCODE -ne 0) { Fail "d8" $LASTEXITCODE }
 $dex = Join-Path $BuildDir "dex\classes.dex"
 Write-Output "  classes.dex: $((Get-Item $dex).Length) bytes"
 
-Write-Step "[6/8] apktool rebuild of the worktree (230MB+, 3-8 minutes)"
+Write-Step "[5/7] apktool rebuild of the worktree (230MB+, 3-8 minutes)"
 $unsigned = Join-Path $BuildDir "unsigned.apk"
 Remove-Item $unsigned -Force -ErrorAction SilentlyContinue
 $apkLog = Join-Path $LogDir "build-apktool.log"
@@ -105,11 +89,11 @@ $apkLog = Join-Path $LogDir "build-apktool.log"
 if ($LASTEXITCODE -ne 0) { Get-Content $apkLog -Tail 30; Fail "apktool" $LASTEXITCODE }
 Write-Output "  unsigned.apk: $([math]::Round((Get-Item $unsigned).Length/1MB,1)) MB"
 
-Write-Step "[7/8] injecting classes4.dex (append-only, keeps the .so stored)"
+Write-Step "[6/7] injecting classes4.dex (append-only, keeps the .so stored)"
 & $py "$ToolsDir\inject_dex.py" $unsigned $dex
 if ($LASTEXITCODE -ne 0) { Fail "inject-dex" $LASTEXITCODE }
 
-Write-Step "[8/8] zipalign + apksigner"
+Write-Step "[7/7] zipalign + apksigner"
 $aligned = Join-Path $BuildDir "aligned.apk"
 Remove-Item $aligned -Force -ErrorAction SilentlyContinue
 & "$bt\zipalign.exe" -f -p 4 $unsigned $aligned
